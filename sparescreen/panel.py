@@ -21,6 +21,8 @@ import webbrowser
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Optional
 
+import qrcode
+
 from . import autostart, fps, lhm, names
 from . import photos as photo_folder
 from .games import same_exe
@@ -97,6 +99,8 @@ class Panel:
         self.hub: Optional[Hub] = None  # set by server.serve()
         self.message: Optional[str] = None  # result of the last action, shown once
         self.reachable: dict[str, float] = {}  # PC name -> when a phone last reached SpareScreen by it
+        self._qr_value = ""
+        self._qr_matrix: list[list[bool]] = []
 
     def allows(self, key: Optional[str]) -> bool:
         """The request carries the window's key."""
@@ -118,12 +122,22 @@ class Panel:
     def state(self, clients: list[Json]) -> Json:
         snapshot = self.hub.snapshot if self.hub else {}
         message, self.message = self.message, None
+        phone_url = self.info.get("phone_url")
+        code = self.pairing.code if self.pairing else None
+        qr_value = f"{str(phone_url).rstrip('/')}/#pair={code}" if phone_url and code else ""
+        if qr_value and qr_value != self._qr_value:
+            qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, border=4)
+            qr.add_data(qr_value)
+            qr.make(fit=True)
+            self._qr_matrix = qr.get_matrix()
+            self._qr_value = qr_value
         return {
             "version": self.info.get("version"),
             "phone_url": self.info.get("phone_url"),
             "names": self.addresses() if self.info.get("phone_url") else [],
             "local_url": self.local_url,
-            "code": self.pairing.code if self.pairing else None,
+            "code": code,
+            "pairing_qr": self._qr_matrix if qr_value else [],
             "checks": self.checks(snapshot),
             "devices": self.devices(clients),
             "waiting": self._waiting(),

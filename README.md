@@ -171,9 +171,10 @@ The agent prints the address to open on the phone, something like `http://192.16
 and a 6-digit **pairing code**. The phone must be on the same Wi-Fi network as the PC.
 Any device with a browser works: Android, iPhone, iPad, a tablet, another computer.
 
-The first time, the page asks for the pairing code: type it once and that device is
-remembered (even after the agent restarts). Devices that haven't paired can't see any
-data or change settings. The PC itself and phones on USB don't need the code.
+The first time, the page asks for the pairing code: type it once, or scan the QR code
+shown in the SpareScreen window on the PC. That device is remembered (even after the
+agent restarts). Devices that haven't paired can't see any data or change settings.
+The PC itself and phones on USB don't need the code.
 
 One Wi-Fi device is paired at a time: pairing a new one disconnects the previous one
 (it asks for the code again). The SpareScreen window shows who is asking to pair and

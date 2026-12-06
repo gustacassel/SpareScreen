@@ -39,6 +39,32 @@
 
   function spaced(code) { return code ? code.slice(0, 3) + " " + code.slice(3) : "------"; }
 
+  function renderPairingQr(matrix) {
+    var host = $("pairing-qr");
+    host.innerHTML = "";
+    if (!matrix || !matrix.length) return;
+    var ns = "http://www.w3.org/2000/svg";
+    var svg = document.createElementNS(ns, "svg");
+    var size = matrix.length;
+    svg.setAttribute("viewBox", "0 0 " + size + " " + size);
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "Scan to open and pair with SpareScreen");
+    var bg = document.createElementNS(ns, "rect");
+    bg.setAttribute("width", size);
+    bg.setAttribute("height", size);
+    bg.setAttribute("fill", "white");
+    svg.appendChild(bg);
+    var path = "";
+    for (var y = 0; y < size; y++) {
+      for (var x = 0; x < size; x++) if (matrix[y][x]) path += "M" + x + " " + y + "h1v1h-1z";
+    }
+    var dark = document.createElementNS(ns, "path");
+    dark.setAttribute("d", path);
+    dark.setAttribute("fill", "#111");
+    svg.appendChild(dark);
+    host.appendChild(svg);
+  }
+
   function act(action, extra) {
     var body = extra || {};
     body.action = action;
@@ -285,6 +311,7 @@
       $("names").textContent = "";
     }
     $("code").textContent = spaced(state.code);
+    renderPairingQr(state.pairing_qr);
     var waiting = state.waiting;
     $("waiting-card").className = "card" + (waiting ? " shown" : "");
     if (waiting) {

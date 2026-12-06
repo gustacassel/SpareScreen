@@ -92,6 +92,8 @@ main { flex: 1; overflow-y: auto; padding: 0 16px; }
 .names { margin-top: 4px; }
 .code { font-size: 26px; font-weight: 600; letter-spacing: .18em; font-variant-numeric: tabular-nums; }
 .code.big { font-size: 40px; color: var(--accent); }
+.pairing-qr { width: 144px; height: 144px; padding: 8px; margin-top: 4px; background: #fff; border-radius: 6px; }
+.pairing-qr svg { display: block; width: 100%; height: 100%; }
 
 .rows { list-style: none; margin: 0; padding: 0; }
 .rows li { display: flex; align-items: center; padding: 8px 0; border-top: 1px solid var(--track); }

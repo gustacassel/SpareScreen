@@ -18,8 +18,8 @@
 <body>
   <iframe id="app" allowfullscreen></iframe>
   <script>
-    // Pass the parameters (?screen=, ?theme=...) on to the dashboard.
-    document.getElementById("app").src = "app.html" + location.search;
+    // Pass the dashboard options and one-time pairing code into the app frame.
+    document.getElementById("app").src = "app.html" + location.search + location.hash;
   </script>
 </body>
 </html>

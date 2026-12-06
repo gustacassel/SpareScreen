@@ -6,6 +6,7 @@
   var events = null;
   var lastHeard = 0;          // when the stream last said anything: data or the agent's ping
   var SILENT_STREAM = 45000;  // ms; the agent pings every 15 s when there's nothing new
+  var qrCode = (/^#pair=(\d{6})$/.exec(location.hash) || [])[1] || "";
 
   function showPairing() {
     pairingOpen = true;
@@ -63,7 +64,15 @@
   }
 
   request("GET", "auth", null, function (status, data) {
-    if (status === 200 && !data.paired) showPairing();
+    if (status === 200 && !data.paired) {
+      showPairing();
+      if (qrCode) {
+        $("pair-code").value = qrCode;
+        sendCode();
+        qrCode = "";
+        if (window.history && history.replaceState) history.replaceState(null, "", location.pathname + location.search);
+      }
+    }
     else startEvents();
   });
 
