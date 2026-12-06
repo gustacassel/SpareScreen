@@ -19,6 +19,8 @@ dependencies = [
     # Tray icon in background mode; optional elsewhere (see sparescreen/tray.py).
     "pystray>=0.19; sys_platform == 'win32'",
     "pillow>=9.1; sys_platform == 'win32'",
+    # QR code shown in the PC window for one-tap phone pairing.
+    "qrcode>=7.4",
 ]
 
 [project.scripts]
