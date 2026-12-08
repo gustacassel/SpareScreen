@@ -39,10 +39,17 @@
 
   function spaced(code) { return code ? code.slice(0, 3) + " " + code.slice(3) : "------"; }
 
-  function renderPairingQr(matrix) {
+  // The state comes every 2 s but the QR only changes with the code (or the address).
+  var shownQr = null;
+
+  function renderPairingQr(matrix, key) {
+    if (!matrix || !matrix.length) key = "";
+    if (key === shownQr) return;
+    shownQr = key;
     var host = $("pairing-qr");
     host.innerHTML = "";
-    if (!matrix || !matrix.length) return;
+    $("qr-item").style.display = key ? "" : "none";  // Wi-Fi off: nothing to scan
+    if (!key) return;
     var ns = "http://www.w3.org/2000/svg";
     var svg = document.createElementNS(ns, "svg");
     var size = matrix.length;
@@ -311,7 +318,7 @@
       $("names").textContent = "";
     }
     $("code").textContent = spaced(state.code);
-    renderPairingQr(state.pairing_qr);
+    renderPairingQr(state.pairing_qr, state.phone_url + "#" + state.code);
     var waiting = state.waiting;
     $("waiting-card").className = "card" + (waiting ? " shown" : "");
     if (waiting) {

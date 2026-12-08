@@ -103,6 +103,37 @@ class PanelTest(unittest.TestCase):
         self.assertEqual(panel.Panel().act("format-c"), {"ok": False})
 
 
+class PairingQrTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.pairing = Pairing(Path(self.tmp.name) / "devices.json", trust_localhost=False)
+        self.panel = panel.Panel(self.pairing, info={"phone_url": "http://192.168.0.10:8765"}, usb=False)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def qr(self):
+        with mock.patch.object(panel.autostart, "status", return_value=None):
+            return self.panel.state([])["pairing_qr"]
+
+    @unittest.skipIf(panel.qrcode is None, "qrcode isn't installed")
+    def test_follows_the_code(self):
+        first = self.qr()
+        self.assertTrue(first and len(first) == len(first[0]))  # square, with modules
+        self.assertEqual(self.qr(), first)  # same code, same QR
+        self.pairing.pair(self.pairing.code, ANDROID)  # pairing changes the code
+        self.assertNotEqual(self.qr(), first)
+
+    def test_none_without_wifi_or_qrcode(self):
+        self.panel.info = {}
+        self.assertEqual(self.qr(), [])
+        self.panel.info = {"phone_url": "http://192.168.0.10:8765"}
+        with mock.patch.object(panel, "qrcode", None):
+            panel.pairing_qr.cache_clear()
+            self.assertEqual(self.qr(), [])
+        panel.pairing_qr.cache_clear()
+
+
 class PanelServerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

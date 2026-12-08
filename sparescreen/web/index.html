@@ -20,6 +20,11 @@
   <script>
     // Pass the dashboard options and one-time pairing code into the app frame.
     document.getElementById("app").src = "app.html" + location.search + location.hash;
+    // The code works only once: don't leave it in the address bar, where a bookmark or a
+    // home-screen shortcut would keep sending the old one (and use up attempts).
+    if (/^#pair=/.test(location.hash) && window.history && history.replaceState) {
+      history.replaceState(null, "", location.pathname + location.search);
+    }
   </script>
 </body>
 </html>

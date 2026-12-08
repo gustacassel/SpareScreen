@@ -4,6 +4,14 @@ All notable changes to SpareScreen are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- A QR code in the SpareScreen window's Phone tab: scan it with the phone's camera and the
+  dashboard opens and pairs by itself, without typing the code (still there as a fallback).
+  It only shows with Wi-Fi on. Thanks to @BlueScuriattolo.
+
 ## [0.17.0] - 2026-11-02
 
 ### Changed

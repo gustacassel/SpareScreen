@@ -10,6 +10,7 @@ Checks are built from the latest data snapshot, so they show what the dashboard 
 
 from __future__ import annotations
 
+import functools
 import os
 import re
 import secrets
@@ -21,7 +22,10 @@ import webbrowser
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Optional
 
-import qrcode
+try:
+    import qrcode
+except ImportError:  # a git checkout updated without reinstalling: no QR, the code still works
+    qrcode = None  # type: ignore[assignment]
 
 from . import autostart, fps, lhm, names
 from . import photos as photo_folder
@@ -75,6 +79,18 @@ def describe_agent(agent: Optional[str]) -> str:
     return system + (f" · {browser}" if browser else "")
 
 
+@functools.lru_cache(maxsize=2)
+def pairing_qr(url: str) -> list[list[bool]]:
+    """QR modules (True = dark, quiet border included) for the phone address with the code
+    in its fragment; the window draws them. The code changes only after a pairing: cached."""
+    if qrcode is None:
+        return []
+    qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, border=4)
+    qr.add_data(url)
+    qr.make(fit=True)
+    return qr.get_matrix()
+
+
 def _mobile(agent: Optional[str]) -> bool:
     return any(key in (agent or "") for key in ("Android", "iPhone", "iPad", "Mobile"))
 
@@ -99,8 +115,6 @@ class Panel:
         self.hub: Optional[Hub] = None  # set by server.serve()
         self.message: Optional[str] = None  # result of the last action, shown once
         self.reachable: dict[str, float] = {}  # PC name -> when a phone last reached SpareScreen by it
-        self._qr_value = ""
-        self._qr_matrix: list[list[bool]] = []
 
     def allows(self, key: Optional[str]) -> bool:
         """The request carries the window's key."""
@@ -124,20 +138,16 @@ class Panel:
         message, self.message = self.message, None
         phone_url = self.info.get("phone_url")
         code = self.pairing.code if self.pairing else None
-        qr_value = f"{str(phone_url).rstrip('/')}/#pair={code}" if phone_url and code else ""
-        if qr_value and qr_value != self._qr_value:
-            qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_M, border=4)
-            qr.add_data(qr_value)
-            qr.make(fit=True)
-            self._qr_matrix = qr.get_matrix()
-            self._qr_value = qr_value
+        # In the fragment, the code isn't sent to the server in the first request (the page
+        # reads it and pairs as if typed). Without Wi-Fi there's nothing to scan.
+        qr = pairing_qr(f"{str(phone_url).rstrip('/')}/#pair={code}") if phone_url and code else []
         return {
             "version": self.info.get("version"),
             "phone_url": self.info.get("phone_url"),
             "names": self.addresses() if self.info.get("phone_url") else [],
             "local_url": self.local_url,
             "code": code,
-            "pairing_qr": self._qr_matrix if qr_value else [],
+            "pairing_qr": qr,
             "checks": self.checks(snapshot),
             "devices": self.devices(clients),
             "waiting": self._waiting(),
