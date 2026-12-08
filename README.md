@@ -695,6 +695,7 @@ SpareScreen stands on the work of these free and open source projects. Thank you
 | [pywinrt](https://github.com/pywinrt/pywinrt) | Now playing and album covers on Windows | MIT |
 | [pystray](https://github.com/moses-palmer/pystray) | The tray icon | LGPL-3.0 |
 | [Pillow](https://github.com/python-pillow/Pillow) | Images for the tray icon | MIT-CMU |
+| [qrcode](https://github.com/lincolnloop/python-qrcode) | The pairing QR code in the PC window | BSD-3-Clause |
 | [PyInstaller](https://github.com/pyinstaller/pyinstaller) | Builds the executables | GPL-2.0+ with bootloader exception |
 | [Feather Icons](https://github.com/feathericons/feather) | Some of the dashboard's icons | MIT |
 
