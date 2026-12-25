@@ -232,7 +232,8 @@ class SensorsTest(unittest.TestCase):
 
     def test_one_that_breaks_on_linux(self):
         with mock.patch.object(sensors.sys, "platform", "linux"), \
-                mock.patch.object(sensors.psutil, "cpu_freq", side_effect=NotImplementedError), \
+                mock.patch.object(sensors.psutil, "cpu_freq", create=True,  # psutil has none on macOS arm64
+                                  side_effect=NotImplementedError), \
                 mock.patch.object(sensors, "linux_cpu_temp", return_value=44.0), \
                 mock.patch.object(sensors, "linux_cpu_limit", return_value=None), \
                 mock.patch.object(sensors, "linux_fans", side_effect=OSError("hwmon")), \
