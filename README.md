@@ -33,7 +33,8 @@ the phone (or any device with a browser) just opens that page.
 The page has screens that rotate on their own (or with a tap):
 
 - **Hardware:** CPU and GPU usage, temperature, power and clock, per-core load,
-  VRAM, RAM and swap. The last 5 minutes of usage show faintly behind each card, and of
+  VRAM, RAM and swap. With more than one graphics card, the main one fills the card and the
+  others show under it with their usage and temperature. The last 5 minutes of usage show faintly behind each card, and of
   each temperature next to its number.
 - **AI:** for each AI coding tool installed on the PC (Claude Code, Codex and Gemini CLI):
   usage limits (5-hour and weekly windows, where the tool keeps them), tokens used today
@@ -104,7 +105,9 @@ with three tabs, kept live. A dot on a tab means something there needs you:
   a message*).
 - **Status:** what works and what's missing, with a button to fix it where possible:
   install or open LibreHardwareMonitor (CPU sensors on Windows), turn on FPS in games,
-  install adb (USB cable), plus GPU, Wi-Fi, AI tools, now playing and updates.
+  install adb (USB cable), plus GPU, Wi-Fi, AI tools, now playing and updates. If some
+  data can't be read at all, a **Readings** line says which; the whole error is in the
+  terminal or the log (see *Start with the PC*).
 
 At the bottom, **Start with Windows** (or "Start when I log in" elsewhere) and **Check for
 updates**; at the top, **Open dashboard**.
@@ -128,6 +131,10 @@ settings screen mentions it):
   file by hand. On Windows the new version runs in the background with the tray icon,
   even if the old one was started from a terminal; on Linux and macOS it takes the old
   one's place in the same terminal.
+  If the new version stops working in its first minute, or never gets to work, SpareScreen
+  puts the previous one back by itself (in the background, also on Linux and macOS), says so
+  in the window and doesn't offer that version again. The previous file stays next to the
+  new one as `<name>.old` until then.
 - **From source:** `git pull` in the SpareScreen folder, then restart it.
 
 The check is one request to GitHub's public API (`api.github.com`), with nothing about you
@@ -220,7 +227,8 @@ Any other options you pass are kept (e.g. `sparescreen --stay-awake --autostart 
 `--autostart off` undoes it and `--autostart status` shows what is registered. It works
 per user, without admin rights: a *Run* entry on Windows, `~/.config/autostart` on Linux
 and a LaunchAgent on macOS (from the next login). In the background the output goes to
-`~/.sparescreen/sparescreen.log`. With the downloaded executable it's the same:
+`~/.sparescreen/sparescreen.log` (the previous run's stays as `sparescreen.log.1`, e.g. to
+see why it stopped). With the downloaded executable it's the same:
 `sparescreen-windows-x64.exe --autostart on`.
 
 In the background SpareScreen shows a tray icon (quit from its menu). It's built in on
@@ -233,7 +241,7 @@ Windows; on Linux and macOS it shows up if `pystray` and `pillow` are installed
 |---|---|---|
 | `--port` | `8765` | HTTP port |
 | `--host` | `0.0.0.0` | Address to listen on. USB only: use `127.0.0.1` so nothing is exposed on the network |
-| `--interval` | `1` | Seconds between readings |
+| `--interval` | `1` | Seconds between readings (at least 5 while no dashboard or SpareScreen window is open) |
 | `--no-usb` | | Don't look for phones on USB |
 | `--adb` | auto | Path to `adb` |
 | `--no-open` | | Don't open the page on the phone when it connects |
@@ -254,8 +262,9 @@ Windows; on Linux and macOS it shows up if `pystray` and `pillow` are installed
    (or closes an open notification).
 3. Long press (hold ~1 second) switches the theme.
 4. The gear icon in the top corner opens **settings**: theme, which screens rotate,
-   how often to switch, Claude alerts, sound, fan names, which fan shows on the CPU card,
-   how long each photo stays, game mode, burn-in protection and night mode. Everything is saved on the PC
+   how often to switch, how long each photo stays, units (temperatures in °C or °F, clock in
+   24 h or 12 h), Claude alerts, sound, fan names, which fan shows on the CPU card, game
+   mode, burn-in protection and night mode. Everything is saved on the PC
    (`~/.sparescreen/config.json`), so it survives reloading the page. Opened on the PC
    itself, the settings also show the phone address and the pairing code.
 5. To keep the screen on: use `--stay-awake` over USB, or keep the phone charging and
@@ -302,8 +311,8 @@ OLED/AMOLED screens (many older phones have one).
 
 - **Burn-in protection** (on by default): every minute the whole page moves a few pixels,
   too little to notice.
-- **Night mode** (off by default): during the night hours you pick (22–7, 23–7 or 0–8),
-  the screen either dims or shows only a dim clock that moves around every minute.
+- **Night mode** (off by default): during the night hours you pick (any start and end
+  hour, in the phone's time; the same hour twice means all day), the screen either dims or shows only a dim clock that moves around every minute.
   Tap it to see the dashboard for a minute. Alerts (session finished, battery hot) still
   show up on top.
 - **Phone screen (USB)** (*Keep* by default): night mode only darkens the page; the
@@ -436,6 +445,8 @@ they act on the PC. Pressing one doesn't change screens.
 | GPU AMD / Intel | LibreHardwareMonitor | AMD ✅ (`amdgpu`), Intel ❌ | ❌ |
 
 - **NVIDIA:** read from `nvidia-smi`, which ships with the driver. Nothing to set up.
+- **More than one GPU:** all of them are read. The main one is the first NVIDIA card, or
+  else the dedicated card with the most memory (on Linux, the first AMD card).
 - **Windows (CPU temperature, fans, drives, AMD/Intel GPUs):** Windows only exposes
   these sensors to programs that ship their own driver, so SpareScreen reads them from
   [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor).
@@ -597,6 +608,30 @@ Releasing: `python packaging/bump.py 1.2.3` sets the version (it lives only in
 publish the GitHub release `v1.2.3`; the release workflow builds the executables.
 `python packaging/make_icons.py` redraws the app icons when the logo changes.
 
+Signing releases (off until there's a key): `SHA256SUMS` proves a download is intact; a
+[minisign](https://jedisct1.github.io/minisign/) signature of it proves who made the release.
+Once, on a computer you trust, make the key and keep it (and its password) off GitHub, with a
+backup: whoever loses it can't update the copies already out there.
+
+```bash
+minisign -G -p sparescreen.pub -s sparescreen.key
+```
+
+Paste the second line of `sparescreen.pub` ("RW...") into `PUBLIC_KEY` in
+`sparescreen/update.py`. From the first release with it on, SpareScreen refuses to update to a
+release without a valid `SHA256SUMS.minisig`. So for every release, once the workflow has
+finished, check that `SHA256SUMS` matches the one in the workflow's log, sign it and attach
+the signature (again if the workflow runs again):
+
+```bash
+gh release download v1.2.3 --pattern SHA256SUMS
+minisign -S -s sparescreen.key -m SHA256SUMS -t "SpareScreen 1.2.3"
+gh release upload v1.2.3 SHA256SUMS.minisig
+```
+
+The workflows use actions pinned by commit and the executables are built with packages pinned
+by version (`BUILD_CONSTRAINTS` in `release.yml`); raise those by hand now and then.
+
 The page must keep working on old browsers (Chrome 49 / iOS 10): plain JavaScript,
 no modern syntax (a test checks this). See [CLAUDE.md](CLAUDE.md) for the project guidelines.
 
@@ -624,7 +659,12 @@ no modern syntax (a test checks this). See [CLAUDE.md](CLAUDE.md) for the projec
 
 ## How it works
 
+- `sparescreen/sampler.py`: reads every source once per second, each on its own thread so a
+  slow one doesn't delay the rest (every 5 seconds while nobody is looking);
+  `sparescreen/faults.py` prints what fails, once.
 - `sparescreen/sources.py`: CPU, RAM, network and disk usage via `psutil`.
+- `sparescreen/network.py`: the network speed, from real network cards only (a VPN's or a
+  container's traffic also goes through the card, and would count twice).
 - `sparescreen/sensors.py`: temperatures, fans, drives and GPU (`nvidia-smi`, LibreHardwareMonitor, hwmon, amdgpu).
 - `sparescreen/claude.py`: reads `~/.claude` (or `CLAUDE_CONFIG_DIR`). Open sessions come
   from `sessions/*.json`; tokens come from the last 8 days of `projects/**/*.jsonl`
@@ -657,12 +697,16 @@ no modern syntax (a test checks this). See [CLAUDE.md](CLAUDE.md) for the projec
 - `sparescreen/images.py`: covers, game art and icons kept in memory and served at
   `/art/<name>` (paired devices only, like the data).
 - `sparescreen/config.py`: preferences saved in `~/.sparescreen/config.json` (POST `/config`).
+  Its `SETTINGS` list defines each one (values, texts, default); the page builds the settings
+  screen from it, so a new option is usually one entry there.
 - `sparescreen/pairing.py`: pairing code, device tokens (only their hashes are stored, in
   `~/.sparescreen/devices.json`) and the lockout after wrong codes.
 - `sparescreen/cli.py`: the command line (`python -m sparescreen` and the executables run it).
 - `sparescreen/autostart.py`: `--autostart` per OS.
 - `sparescreen/update.py`: the check for a newer release and the in-place update of the
-  executable (download, `SHA256SUMS`, a `--version` test run, swap and restart).
+  executable (download, `SHA256SUMS`, a `--version` test run, swap and restart), and the
+  watcher that puts the previous version back if the new one fails; `sparescreen/signing.py`
+  checks a release's signature (Ed25519, minisign's format).
 - `sparescreen/tray.py`: the tray icon in background mode (pystray).
 - `sparescreen/panel.py`, `sparescreen/appwindow.py` and `web/panel.*`: the SpareScreen
   window on the PC (checks, devices, pairing) and how it opens as an app window.
@@ -681,7 +725,8 @@ no modern syntax (a test checks this). See [CLAUDE.md](CLAUDE.md) for the projec
 - `sparescreen/web/`: the page (plain HTML, CSS and JS, built for old browsers).
   `index.html` is just the frame; the dashboard is `app.html`, `style.css` and its script,
   kept in `web/app/` one file per part (screens, settings, alerts, pairing...) and joined in
-  order into `app.js` by the agent when the page asks for it.
+  order into `app.js` by the agent when the page asks for it. To spare old phones, only the
+  screen in view is drawn (`20-data.js`), and only the values that changed are written.
 
 ## Credits
 

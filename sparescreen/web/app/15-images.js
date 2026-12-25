@@ -6,6 +6,6 @@
       if (img.getAttribute("src") !== url) img.setAttribute("src", url);
       if ((" " + holder.className + " ").indexOf(" " + cls + " ") < 0) holder.className += " " + cls;
     } else {
-      holder.className = (" " + holder.className + " ").replace(" " + cls + " ", " ").replace(/^\s+|\s+$/g, "");
+      setClass(holder, (" " + holder.className + " ").replace(" " + cls + " ", " ").replace(/^\s+|\s+$/g, ""));
     }
   }

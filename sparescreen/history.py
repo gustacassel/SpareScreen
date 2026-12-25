@@ -18,6 +18,7 @@ from .shapes import Json
 
 WINDOW = 5 * 60  # seconds shown
 STEP = 2         # seconds between points
+SLACK = 0.5      # readings come every second give or take: 1.98 s later is still a step later
 # name -> where it is in a snapshot
 SERIES = (
     ("cpu", ("system", "cpu", "percent")),
@@ -56,7 +57,7 @@ class History:
                 if value is not None:
                     self._sums[i] += value
                     self._counts[i] += 1
-            if self._points and stamp - (self._points[-1][0] or 0) < STEP:
+            if self._points and stamp - (self._points[-1][0] or 0) < STEP - SLACK:
                 return
             point: List[Optional[float]] = [round(stamp, 1)]
             point += [round(total / count, 1) if count else None for total, count in zip(self._sums, self._counts)]

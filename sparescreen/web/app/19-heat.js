@@ -9,6 +9,9 @@
     if (!sys || sys.error) return;
     var parts = [{ id: "cpu", name: "CPU", temp: sys.cpu.temp, limit: sys.cpu.temp_limit, warn: 75, hot: 90 }];
     if (sys.gpu) parts.push({ id: "gpu", name: "GPU", temp: sys.gpu.temp, limit: sys.gpu.temp_limit, warn: 75, hot: 85 });
+    otherGpus(sys).forEach(function (g, n) {
+      parts.push({ id: "gpu" + n, name: g.name || "GPU", temp: g.temp, limit: g.temp_limit, warn: 75, hot: 85 });
+    });
     var drives = sys.drives || [];
     for (var i = 0; i < drives.length; i++) {
       parts.push({ id: "drive" + i, name: drives[i].name || "Drive", temp: drives[i].temp,
@@ -26,7 +29,7 @@
           state.alerted = true;
           chime();
           toast("attention", p.name + " is very hot",
-                Math.round(p.temp) + "°C" + (known(p.limit) ? " · it slows down at " + Math.round(p.limit) + "°C" : ""),
+                degrees(p.temp) + (known(p.limit) ? " · it slows down at " + degrees(p.limit) : ""),
                 "alert", 15);
         }
       } else {

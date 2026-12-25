@@ -91,6 +91,12 @@ def pairing_qr(url: str) -> list[list[bool]]:
     return qr.get_matrix()
 
 
+# The data sources (Source.name) as the Status tab calls them when one is failing.
+_SOURCES = {"system": "hardware", "claude": "Claude Code", "codex": "Codex", "gemini": "Gemini CLI",
+            "activity": "apps and games", "fps": "FPS", "media": "now playing", "phone": "phone battery",
+            "photos": "photos", "config": "settings", "update": "updates", "power": "PC asleep"}
+
+
 def _mobile(agent: Optional[str]) -> bool:
     return any(key in (agent or "") for key in ("Android", "iPhone", "iPad", "Mobile"))
 
@@ -217,7 +223,7 @@ class Panel:
     def checks(self, snapshot: Json) -> list[Check]:
         """[{"id", "status": ok|warn|error|info, "title", "detail", "action": {"id", "label"}|None}]"""
         system = snapshot.get("system") or {}
-        items = [self._sensors_check(system), self._gpu_check(system), self._fps_check(snapshot),
+        items = [self._sources_check(), self._sensors_check(system), self._gpu_check(system), self._fps_check(snapshot),
                  self._usb_check(), self._wifi_check(), self._ai_check(snapshot), self._media_check(snapshot),
                  self._update_check()]
         return [item for item in items if item]
@@ -227,6 +233,15 @@ class Panel:
                label: str = "") -> Check:
         return {"id": id, "status": status, "title": title, "detail": detail,
                 "action": {"id": action, "label": label} if action else None}
+
+    def _sources_check(self) -> Optional[Check]:
+        """Only there while a source is failing: its data is missing from the dashboard."""
+        failing = self.hub.faults.now() if self.hub else {}
+        if not failing:
+            return None
+        found = "; ".join(f"{_SOURCES.get(name, name)} ({error[:120]})" for name, error in failing.items())
+        return self._check("sources", "error", "Readings",
+                           f"Not working: {found}. SpareScreen's log has the details (see the README).")
 
     def _sensors_check(self, system: Json) -> Check:
         cpu = system.get("cpu") or {}
@@ -258,7 +273,8 @@ class Panel:
     def _gpu_check(self, system: Json) -> Check:
         gpu = system.get("gpu")
         if gpu:
-            return self._check("gpu", "ok", "GPU", gpu.get("name") or "Reading the GPU")
+            names = [card.get("name") for card in system.get("gpus") or [gpu]]
+            return self._check("gpu", "ok", "GPU", ", ".join(n for n in names if n) or "Reading the GPU")
         detail = "No GPU data. NVIDIA cards need their driver (nvidia-smi)"
         detail += "; AMD and Intel need LibreHardwareMonitor." if sys.platform == "win32" else "."
         return self._check("gpu", "info", "GPU", detail)

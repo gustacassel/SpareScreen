@@ -43,7 +43,7 @@
   </svg>
 
   <header class="top">
-    <span id="time" class="time">--:--</span>
+    <span id="time" class="time"><span>--:--</span><small></small></span>
     <span id="date" class="date"></span>
     <span id="screen-title" class="screen-title"></span>
     <span id="tabs" class="tabs"></span>
@@ -69,7 +69,7 @@
               <div class="ring-label"><span class="pct">--</span><small>%</small></div>
             </div>
             <div class="hw-info">
-              <div class="temp"><svg class="icon"><use xlink:href="#i-temp"></use></svg><span class="temp-value">--</span><small>°C</small><svg class="spark temp-spark" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="spark-line"></path></svg></div>
+              <div class="temp"><svg class="icon"><use xlink:href="#i-temp"></use></svg><span class="temp-value">--</span><small class="temp-unit">°C</small><svg class="spark temp-spark" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="spark-line"></path></svg></div>
               <div class="detail extra"></div>
               <div class="cores"></div>
               <ul class="rows hw-rows" id="cpu-rows"></ul>
@@ -90,7 +90,7 @@
               <div class="ring-label"><span class="pct">--</span><small>%</small></div>
             </div>
             <div class="hw-info">
-              <div class="temp"><svg class="icon"><use xlink:href="#i-temp"></use></svg><span class="temp-value">--</span><small>°C</small><svg class="spark temp-spark" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="spark-line"></path></svg></div>
+              <div class="temp"><svg class="icon"><use xlink:href="#i-temp"></use></svg><span class="temp-value">--</span><small class="temp-unit">°C</small><svg class="spark temp-spark" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><path class="spark-line"></path></svg></div>
               <div class="detail extra"></div>
               <div class="bar"><div class="bar-fill"></div></div>
               <div class="detail mem"></div>
@@ -112,7 +112,7 @@
               <div class="ring-label"><span class="pct">--</span><small>%</small></div>
             </div>
             <div class="hw-info">
-              <div class="big mem"></div>
+              <div class="big mem"><span></span><small></small></div>
               <div class="detail">in use</div>
               <ul class="rows hw-rows" id="ram-rows"></ul>
             </div>
@@ -257,14 +257,14 @@
   <!-- Night mode: dims everything, or shows only a clock that moves around (see settings).
        Placed before the toast so alerts still show on top at night. -->
   <div id="night-dim" class="night-dim"></div>
-  <div id="night-clock" class="night-clock"><span id="night-time">--:--</span></div>
+  <div id="night-clock" class="night-clock"><span id="night-time"><span>--:--</span><small></small></span></div>
 
   <!-- No data for a while (PC off, SpareScreen closed, Wi-Fi down): say so instead of
        showing old numbers as if they were live. Goes away by itself when data returns.
        When the PC said it was going to sleep, a calmer, dimmer "PC asleep" version. -->
   <div id="offline" class="offline">
     <div id="offline-box" class="offline-box">
-      <div id="offline-time" class="offline-time">--:--</div>
+      <div id="offline-time" class="offline-time"><span>--:--</span><small></small></div>
       <div class="offline-status"><svg class="icon offline-icon icon-alert"><use xlink:href="#i-alert"></use></svg><svg class="icon offline-icon icon-moon"><use xlink:href="#i-moon"></use></svg><span id="offline-status">Disconnected from the PC</span></div>
       <div id="offline-detail" class="offline-detail">Trying to reconnect...</div>
       <div class="offline-hint">Is SpareScreen running on the PC?</div>
@@ -296,22 +296,8 @@
     <div class="settings-panel">
       <h2><svg class="icon"><use xlink:href="#i-sliders"></use></svg>SETTINGS</h2>
       <div id="set-connect" class="set-connect"></div>
-      <div class="set-row"><span class="set-label">Theme</span><div id="set-theme" class="chips"></div></div>
-      <div class="set-row"><span class="set-label">Screens</span><div id="set-screens" class="chips"></div></div>
-      <div class="set-row"><span class="set-label">Switch screens</span><div id="set-rotate" class="chips"></div></div>
-      <div class="set-row"><span class="set-label">Each photo</span><div id="set-photo-seconds" class="chips"></div></div>
-      <div class="set-row"><span class="set-label">Claude alerts</span><div id="set-notify" class="chips"></div></div>
-      <div class="set-row"><span class="set-label">Alert sound</span><div id="set-sound" class="chips"></div></div>
-      <div class="set-row"><span class="set-label">Check Claude limits</span><div id="set-claude-limits" class="chips"></div></div>
-      <div class="set-row"><span class="set-label">Heat alerts</span><div id="set-heat-alerts" class="chips"></div></div>
-      <div class="set-row"><span class="set-label">Game mode</span><div id="set-game-mode" class="chips"></div></div>
-      <div class="set-row"><span class="set-label">Burn-in protection</span><div id="set-burn-in" class="chips"></div></div>
-      <div class="set-row"><span class="set-label">Night mode</span><div id="set-night-mode" class="chips"></div></div>
-      <div class="set-row"><span class="set-label">Night hours</span><div id="set-night-hours" class="chips"></div></div>
-      <div class="set-row"><span class="set-label">Phone screen (USB)<small>PC locked or night</small></span><div id="set-usb-screen" class="chips"></div></div>
-      <div class="set-row"><span class="set-label">Fan names</span><div id="set-fans" class="chips"></div></div>
-      <div class="set-row"><span class="set-label">Fan on CPU card</span><div id="set-cpu-fan" class="chips"></div></div>
-      <div class="set-row"><span class="set-label">Check for updates<small id="set-update-note"></small></span><div id="set-update-check" class="chips"></div></div>
+      <!-- One row per setting, built from the agent's definitions (config.py, 09-settings.js) -->
+      <div id="set-rows"><div class="detail">Loading...</div></div>
       <button id="set-close" class="set-close">Close</button>
     </div>
   </div>

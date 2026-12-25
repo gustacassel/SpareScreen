@@ -267,4 +267,4 @@ class PhoneSource:
         if not self.bridge:
             return {"devices": []}
         keys = ("model", "level", "temp", "status", "health", "plugged")
-        return {"devices": [{k: b.get(k) for k in keys} for b in self.bridge.batteries.values()]}
+        return {"devices": [{k: b.get(k) for k in keys} for b in list(self.bridge.batteries.values())]}

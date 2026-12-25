@@ -23,12 +23,11 @@ import psutil
 if TYPE_CHECKING:
     from .config import ConfigStore
 
-ACTIONS = ("keep", "dim", "off")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def in_night_hours(hours: Any, now: Optional[datetime.datetime] = None) -> bool:
-    """'23-7' -> True from 23:00 to 06:59 (the same rule the page uses)."""
+    """'23-7' -> True from 23:00 to 06:59; '8-8' is the whole day (the same rule the page uses)."""
     try:
         start, end = (int(part) for part in hours.split("-"))
     except (AttributeError, ValueError):

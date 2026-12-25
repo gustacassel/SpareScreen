@@ -9,6 +9,9 @@
   var TREND_NET_FLOOR = 65536;      // the network chart's top is at least 64 KB/s
   var trend = {};                   // series name -> [[time, value], ...], oldest first
   var trendAt = 0;                  // time of the last live point
+  var trendNow = 0;                 // right end of the charts: the newest point, live or not
+  var trendVersion = 0;             // changes with the points, so the charts are only redrawn then
+  var trendDrawn = {};              // screen -> the version its charts show
   var trendSums = {};               // readings since then, averaged into the next point
 
   function trimTrend(list, now) {
@@ -93,17 +96,27 @@
     setPath(svg, ".spark-area.down", trendPath(down, now, 0, top, true));
     setPath(svg, ".spark-line.down", trendPath(down, now, 0, top, false));
     setPath(svg, ".spark-line.up", trendPath(up, now, 0, top, false));
-    $("net-peak").textContent = down.length || up.length ? rate(peak) : "--";
+    setText($("net-peak"), down.length || up.length ? rate(peak) : "--");
   }
 
-  function drawTrend(now) {
-    drawUsage($("cpu"), trend.cpu || [], now);
-    drawUsage($("gpu"), trend.gpu || [], now);
-    drawUsage($("ram"), trend.ram || [], now);
-    drawTemp($("cpu"), trend.cpu_temp || [], now);
-    drawTemp($("gpu"), trend.gpu_temp || [], now);
-    drawNet(now);
+  function trendChanged(screen) {
+    if (trendDrawn[screen] === trendVersion) return false;
+    trendDrawn[screen] = trendVersion;
+    return true;
   }
+
+  // No temperatures are written on these charts, so the unit doesn't matter here: in °F the
+  // line has the same shape.
+  function drawHardwareTrend() {
+    if (!trendChanged("hardware")) return;
+    drawUsage($("cpu"), trend.cpu || [], trendNow);
+    drawUsage($("gpu"), trend.gpu || [], trendNow);
+    drawUsage($("ram"), trend.ram || [], trendNow);
+    drawTemp($("cpu"), trend.cpu_temp || [], trendNow);
+    drawTemp($("gpu"), trend.gpu_temp || [], trendNow);
+  }
+
+  function drawNetTrend() { if (trendChanged("pc")) drawNet(trendNow); }
 
   // From render(): one point every TREND_STEP seconds, the average of the readings since
   // the previous one (like the agent's), so a one-second blip doesn't make the line jump.
@@ -131,7 +144,8 @@
       trendSums[name] = [0, 0];
     }
     addTrend(t, values);
-    drawTrend(t);
+    trendNow = t;
+    trendVersion++;
   }
 
   // When the stream opens: the agent's points fill the chart (and any hole while the
@@ -148,6 +162,8 @@
         }
         mergeTrend(data.series[j], points, Math.max(now, trendAt));
       }
-      drawTrend(Math.max(now, trendAt));
+      trendNow = Math.max(now, trendAt);
+      trendVersion++;
+      drawScreen();
     });
   }

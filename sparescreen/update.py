@@ -5,20 +5,29 @@ replaces itself with it (the PC window's "Update" button).
   API for the latest release. Nothing about the user or the PC is sent. The "update_check"
   setting turns it off.
 - Installing (packaged executable only): this system's file from the release is downloaded
-  next to the running one and checked against the release's SHA256SUMS, then run once with
-  --version to be sure it starts here. Then the swap: the running file is renamed to
-  <name>.old (Windows lets a running .exe be renamed, not overwritten) and the new one takes
-  its place, at the same path, so autostart keeps working. SpareScreen then quits and starts
-  again from that path (relaunch()); the new version deletes the .old file once it's up.
+  next to the running one and checked against the release's SHA256SUMS (itself checked
+  against PUBLIC_KEY, once there is one), then run once with --version to be sure it starts
+  here. Then the swap: the running file is renamed to <name>.old (Windows lets a running
+  .exe be renamed, not overwritten) and the new one takes its place, at the same path, so
+  autostart keeps working. SpareScreen then quits and starts again from that path
+  (relaunch()).
+- Undoing: the new version is on trial until it has run and answered for a minute; then it
+  deletes the .old file (Updater.clean_up()). Meanwhile the .old file runs as a watcher
+  (watch()): if the new version dies or never gets that far, the watcher puts itself back in
+  place and starts. MARKER says which version is on trial or was undone. A loop can't happen:
+  only installing an update starts a watcher, it undoes at most once, and a version that was
+  undone isn't installed again from the button.
 - From a git clone (or pip): only the notice; the code there is never touched.
 """
 
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import re
+import signal
 import ssl
 import subprocess
 import sys
@@ -26,11 +35,14 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
+
+import psutil
 
 from . import __version__
 from .dev import RESTART_ENV
 from .shapes import Json
+from .signing import minisign_verify
 
 if TYPE_CHECKING:
     from .config import ConfigStore
@@ -42,8 +54,24 @@ RELEASES_URL = f"https://github.com/{REPO}/releases/latest"
 ASSETS = {"win32": "sparescreen-windows-x64.exe", "linux": "sparescreen-linux-x64",
           "darwin": "sparescreen-macos-arm64"}
 SUMS = "SHA256SUMS"
+SIGNATURE = SUMS + ".minisig"
+# The maintainer's minisign public key (the "RW..." line of minisign.pub). Empty: releases
+# aren't signed yet and only the checksum is checked. Once set, a release without a valid
+# signature is refused; see "Signing releases" in the README.
+PUBLIC_KEY = ""
 FIRST_CHECK = 60  # seconds after starting: not while everything else is starting up
 CHECK_EVERY = 6 * 3600
+
+# The trial of a new version. The version before writes the marker and the next one reads
+# it, so its fields must keep their meaning: {"state": "trying" or "undone", "from", "to"}
+# plus, once undone, "reason". No marker: nothing on trial.
+MARKER = Path.home() / ".sparescreen" / "update.json"
+HEALTHY_AFTER = 60  # seconds the new version must run before the old file is deleted
+WATCH_FOR = 180  # seconds it gets to prove it, slow start included
+GRACE = 5  # after it dies: when the PC is shutting down, the watcher goes too and undoes nothing
+WATCH_ENV = "SPARESCREEN_UPDATE_WATCH"  # makes the .old file the watcher of this process id
+TRIAL_ENV = "SPARESCREEN_UPDATE_TRIAL"  # tells the new version it's the one on trial
+
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -94,6 +122,56 @@ def _get(url: str, timeout: float = 15) -> bytes:
         return data
 
 
+def read_marker() -> Json:
+    try:
+        saved = json.loads(MARKER.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return saved if isinstance(saved, dict) else {}
+
+
+def write_marker(saved: Json) -> None:
+    MARKER.parent.mkdir(parents=True, exist_ok=True)
+    tmp = MARKER.with_name(MARKER.name + ".tmp")
+    tmp.write_text(json.dumps(saved), encoding="utf-8")
+    os.replace(tmp, MARKER)
+
+
+def on_trial(version: object = None) -> bool:
+    """A new version (this one, if given) hasn't proven itself yet."""
+    saved = read_marker()
+    return saved.get("state") == "trying" and version in (None, saved.get("to"))
+
+
+def end_trial(version: str) -> None:
+    """The new version works, or the user closed it: nothing to undo."""
+    for _ in range(20):
+        if not on_trial(version):
+            return
+        try:
+            MARKER.unlink()
+        except OSError:
+            time.sleep(0.1)  # Windows: the watcher is reading it right now
+
+
+def _answers(address: object) -> bool:
+    """SpareScreen's own server replies (anything will do) at the address it listens on."""
+    if not isinstance(address, tuple):
+        return True  # not told where: running for this long is proof enough
+    host = "127.0.0.1" if address[0] in ("", "0.0.0.0") else str(address[0])
+    for _ in range(3):
+        connection = http.client.HTTPConnection(host, address[1], timeout=5)
+        try:
+            connection.request("GET", "/whoami")
+            connection.getresponse()
+            return True
+        except (OSError, http.client.HTTPException):
+            time.sleep(2)
+        finally:
+            connection.close()
+    return False
+
+
 def _from_clone() -> bool:
     return (Path(__file__).resolve().parent.parent / ".git").exists()
 
@@ -120,6 +198,10 @@ class Updater:
         self.relaunch_wanted = False  # set once the new file is in place: see relaunch()
         self.quit: Optional[Callable[[], None]] = None  # stops SpareScreen (set by cli)
         self._lock = threading.Lock()
+        # The update that was undone, until something as new as it runs here.
+        saved = read_marker()
+        self.undone: Optional[Json] = \
+            saved if saved.get("state") == "undone" and is_newer(saved.get("to"), current) else None
 
     # ---- checking ---------------------------------------------------------------
 
@@ -173,7 +255,17 @@ class Updater:
     def can_install(self) -> bool:
         latest = self.latest
         return (self.frozen and bool(self.available()) and latest is not None
-                and self.asset in latest["assets"] and SUMS in latest["assets"])
+                and self.asset in latest["assets"] and SUMS in latest["assets"]
+                and (not PUBLIC_KEY or SIGNATURE in latest["assets"]) and not self._was_undone(latest["version"]))
+
+    def _was_undone(self, version: str) -> bool:
+        return self.undone is not None and self.undone["to"] == version
+
+    def undone_message(self) -> str:
+        if not self.undone:
+            return ""
+        return (f"The update to {self.undone['to']} was undone: {self.undone.get('reason') or 'it failed'}, "
+                f"so {self.current} was put back.")
 
     def how(self) -> str:
         """How to get the new version when the button can't do it."""
@@ -187,6 +279,10 @@ class Updater:
             return "That release has no file for this system: see the release page."
         if SUMS not in latest["assets"]:
             return "That release has no checksums to verify the download: get it from the release page."
+        if PUBLIC_KEY and SIGNATURE not in latest["assets"]:
+            return "That release isn't signed (yet), so SpareScreen won't install it."
+        if self._was_undone(latest["version"]):
+            return self.undone_message() + " Wait for the next version, or download this one to try it again."
         return ""
 
     def read(self) -> Json:
@@ -195,8 +291,12 @@ class Updater:
     def state(self) -> Json:
         """For the PC window."""
         latest = self.latest
+        # Right after an undone update the window shows it as a problem; once a check has found
+        # the release again, how() explains it next to it.
+        error = self.error or (self.undone_message() if self.checked_at is None else "") or None
         return {"current": self.current, "latest": self.available(), "url": latest["url"] if latest else RELEASES_URL,
-                "enabled": self.enabled(), "checked_at": self.checked_at, "error": self.error,
+                "enabled": self.enabled(), "checked_at": self.checked_at, "error": error,
+                "undone": self.undone["to"] if self.undone else None,
                 "status": self.status, "progress": self.progress, "can_install": self.can_install(),
                 "how": "" if self.can_install() else self.how()}
 
@@ -237,7 +337,12 @@ class Updater:
     def _download_and_swap(self) -> None:
         latest = self.latest
         assert latest is not None and self.asset is not None  # can_install() checked both
-        expected = parse_sums(_get(latest["assets"][SUMS]).decode("utf-8", "replace")).get(self.asset)
+        sums = _get(latest["assets"][SUMS])
+        if PUBLIC_KEY:
+            url = latest["assets"].get(SIGNATURE)
+            if not url or not minisign_verify(PUBLIC_KEY, sums, _get(url).decode("utf-8", "replace")):
+                raise ValueError("The release isn't signed with SpareScreen's key, so it wasn't installed.")
+        expected = parse_sums(sums.decode("utf-8", "replace")).get(self.asset)
         if not expected:
             raise ValueError(f"The release's checksums don't list {self.asset}, so it wasn't installed.")
         self._download(latest["assets"][self.asset], expected)
@@ -246,14 +351,20 @@ class Updater:
         # A file that can't run here (another architecture, a too old system) stops here.
         result = subprocess.run([str(self.new_file), "--version"], capture_output=True, text=True, timeout=120,
                                 env=dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1"), creationflags=_NO_WINDOW)
-        if latest["version"] not in result.stdout:
+        # The whole word: an old (and signed) 0.8.0 offered as "8.0" must not pass.
+        if latest["version"] not in result.stdout.split():
             raise ValueError("The new version didn't start on this PC, so it wasn't installed.")
-        os.replace(self.executable, self.old_file)
-        try:
-            os.replace(self.new_file, self.executable)
-        except OSError:
-            os.replace(self.old_file, self.executable)  # put the running one back
-            raise
+        with self._lock:  # not while clean_up() is deleting the previous update's .old file
+            os.replace(self.executable, self.old_file)
+            try:
+                os.replace(self.new_file, self.executable)
+            except OSError:
+                os.replace(self.old_file, self.executable)  # put the running one back
+                raise
+            try:
+                write_marker({"state": "trying", "from": self.current, "to": latest["version"]})
+            except OSError:
+                pass  # no trial then: the update still goes on, only without the way back
 
     def _download(self, url: str, expected: str) -> None:
         digest = hashlib.sha256()
@@ -274,39 +385,183 @@ class Updater:
             raise ValueError("The download didn't match the release's checksum, so it was discarded.")
         self.progress = 100
 
-    def clean_up(self) -> None:
-        """Deletes the previous version's file left by an update. On Windows it can stay
-        locked for a few seconds while the old process exits, so this keeps trying a while."""
+    def clean_up(self, address: object = None) -> None:
+        """Called once the server is up, at `address`. If an update left the previous version's
+        file, deletes it when this one has proven itself: a minute running, and answering."""
         if not self.frozen or not self.old_file.exists():
             return
 
-        def remove() -> None:
+        def prove() -> None:
+            time.sleep(HEALTHY_AFTER)
+            if not _answers(address):
+                return  # the watcher undoes the update
+            end_trial(self.current)
+            # On Windows the file stays locked until the watcher has quit: keep trying a while.
             for _ in range(30):
-                try:
-                    self.old_file.unlink()
-                    return
-                except FileNotFoundError:
-                    return
-                except OSError:
-                    time.sleep(2)
+                with self._lock:
+                    if on_trial():
+                        return  # updated again meanwhile: the .old file is that update's way back
+                    try:
+                        self.old_file.unlink()
+                        return
+                    except FileNotFoundError:
+                        return
+                    except OSError:
+                        pass
+                time.sleep(2)
 
-        threading.Thread(target=remove, name="update-clean-up", daemon=True).start()
+        threading.Thread(target=prove, name="update-clean-up", daemon=True).start()
+
+
+def _spawn(command: list[str], env: dict[str, str]) -> int:
+    """Starts a process with no window or terminal that outlives this one; returns its id."""
+    flags = _NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    return subprocess.Popen(command, env=env, close_fds=True, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags,
+                            start_new_session=sys.platform != "win32").pid
+
+
+def _in_background(args: list[str]) -> list[str]:
+    return args if "--background" in args else args + ["--background"]
 
 
 def relaunch(extra_env: Optional[dict[str, str]] = None) -> None:
-    """Starts the (new) executable at this same path with the same options. Called once
-    SpareScreen has shut down, so the new one finds the port free."""
+    """Starts the (new) executable at this same path with the same options, and the old one as
+    its watcher. Called once SpareScreen has shut down, so the new one finds the port free."""
     exe = sys.executable
     # PYINSTALLER_RESET_ENVIRONMENT: the new one unpacks its own files, not this one's;
     # RESTART_ENV: the phone already has the page open, don't open it again.
     env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1", **{RESTART_ENV: "1"}, **(extra_env or {}))
     args = sys.argv[1:]
+    old = exe + ".old"
+    trial = os.path.exists(old) and on_trial()
+
+    def start_watcher(pid: int) -> None:
+        if trial:
+            try:
+                _spawn([old] + args, dict(env, **{WATCH_ENV: str(pid)}))
+            except OSError:
+                pass  # the update goes on, only without the way back
+
+    new_env = dict(env, **{TRIAL_ENV: read_marker()["to"]}) if trial else env
     if sys.platform == "win32":
         # A windowless process in the tray, like the double-clicked .exe ends up as.
-        if "--background" not in args:
-            args = args + ["--background"]
-        flags = _NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        subprocess.Popen([exe] + args, env=env, close_fds=True, stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+        try:
+            start_watcher(_spawn([exe] + _in_background(args), new_env))
+        except OSError:
+            start_watcher(0)  # it can't even be started: the watcher undoes it right away
+            raise
     else:
-        os.execve(exe, [exe] + args, env)  # same process, same terminal if there is one
+        start_watcher(os.getpid())  # the new one takes over this process, and so its id
+        os.execve(exe, [exe] + args, new_env)  # same process, same terminal if there is one
+
+
+# ---- the new version's trial --------------------------------------------------------
+
+
+def run(main: Callable[[], Optional[int]]) -> Optional[int]:
+    """What the packaged executable runs (packaging/entry.py): main(), or the watcher. While
+    on trial, tells "the user closed it" (nothing to undo) from a crash or an error."""
+    if WATCH_ENV in os.environ:
+        return watch()
+    version = os.environ.pop(TRIAL_ENV, None)  # popped: not for the programs SpareScreen starts
+    if not version:
+        return main()
+
+    if sys.platform != "win32":
+        # Stopped with kill, or its terminal closed: also the user's doing.
+        def stopped(number: int, frame: Any) -> None:
+            end_trial(str(version))
+            signal.signal(number, signal.SIG_DFL)
+            os.kill(os.getpid(), number)
+
+        signal.signal(signal.SIGTERM, stopped)
+        signal.signal(signal.SIGHUP, stopped)
+    try:
+        code = main()
+    except KeyboardInterrupt:
+        end_trial(version)
+        raise
+    if not code:
+        end_trial(version)
+    return code
+
+
+def _alive(pid: int, process: Optional[psutil.Process]) -> bool:
+    try:
+        return process is not None and process.is_running() and process.status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+    except psutil.Error:
+        return psutil.pid_exists(pid)
+
+
+def watch() -> int:
+    """The .old file's job after an update: wait until the new version proves itself, and put
+    this one back if it doesn't."""
+    try:
+        pid = int(os.environ.pop(WATCH_ENV, "0"))
+    except ValueError:
+        pid = 0
+    old, trial = Path(sys.executable), read_marker()
+    version = trial.get("to")
+    if old.suffix != ".old" or not on_trial():
+        return 0
+    try:
+        process = psutil.Process(pid) if pid > 0 else None
+    except psutil.Error:
+        process = None
+    reason = "it started but never got to work"
+    for _ in range(WATCH_FOR):  # counted, not timed: the PC may sleep in between
+        if not on_trial(version):
+            return 0
+        if not _alive(pid, process):
+            reason = "it stopped working right after starting"
+            time.sleep(GRACE)
+            break
+        time.sleep(1)
+    if not on_trial(version):
+        return 0
+    return 0 if _undo(old, trial, reason) else 1
+
+
+def _undo(old: Path, trial: Json, reason: str) -> bool:
+    executable = old.with_suffix("")
+    try:
+        # Written first: if it can't be remembered, it isn't done, so it never happens twice.
+        write_marker(dict(trial, state="undone", reason=reason))
+    except OSError:
+        return False
+    _stop_all(executable)
+    for _ in range(30):  # Windows may take a moment to let go of the file
+        try:
+            os.replace(old, executable)
+            break
+        except OSError:
+            time.sleep(1)
+    else:
+        try:
+            write_marker(trial)  # not undone after all: the new version keeps its place and its trial
+        except OSError:
+            pass
+        return False
+    # Without a window or terminal: the one it had is gone, or belongs to the shell again.
+    env = {name: value for name, value in os.environ.items() if name not in (WATCH_ENV, TRIAL_ENV)}
+    _spawn([str(executable)] + _in_background(sys.argv[1:]), dict(env, PYINSTALLER_RESET_ENVIRONMENT="1"))
+    return True
+
+
+def _stop_all(executable: Path) -> None:
+    """Ends what still runs from the new file (hung, or half of it left): it holds the port
+    and, on Windows, the file."""
+    def same(path: Optional[str]) -> bool:
+        return bool(path) and os.path.normcase(os.path.realpath(str(path))) == target
+
+    target = os.path.normcase(os.path.realpath(executable))
+    found = [p for p in psutil.process_iter(["exe"]) if same(p.info["exe"])]
+    for process in found:
+        try:
+            process.kill()
+        except psutil.Error:
+            pass
+    psutil.wait_procs(found, timeout=10)

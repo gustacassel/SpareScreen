@@ -9,7 +9,7 @@ from unittest import mock
 from sparescreen import dev, statusline
 from sparescreen.activity import friendly_name
 from sparescreen.games import HELPERS, game_name
-from sparescreen.config import DEFAULTS, ConfigStore, clean
+from sparescreen.config import DEFAULTS, SCHEMA, SETTINGS, ConfigStore, clean
 from sparescreen.hwinfo import short_cpu_name, short_gpu_name
 
 
@@ -68,6 +68,38 @@ class ConfigTest(unittest.TestCase):
     def test_game_mode_is_a_boolean(self):
         self.assertEqual(clean({"game_mode": False}), {"game_mode": False})
         self.assertEqual(clean({"game_mode": "off"}), {})
+
+    def test_values_keep_their_type(self):
+        self.assertEqual(clean({"rotate": False, "photo_seconds": True, "sound": 1, "notify": 0}), {})  # False == 0
+        self.assertEqual(clean({"theme": ["neon"], "screens": "pc", "fan_names": [], "cpu_fan": 2}), {})
+
+    def test_units(self):
+        self.assertEqual((DEFAULTS["temp_unit"], DEFAULTS["clock"]), ("c", "24h"))  # as before the settings existed
+        self.assertEqual(clean({"temp_unit": "f", "clock": "12h"}), {"temp_unit": "f", "clock": "12h"})
+        self.assertEqual(clean({"temp_unit": "k", "clock": 12}), {})
+
+    def test_night_hours_take_any_two_hours(self):
+        for hours in ("22-7", "23-7", "0-8", "13-14", "8-8", "0-23"):  # the first three were the only choices once
+            self.assertEqual(clean({"night_hours": hours}), {"night_hours": hours})
+        self.assertEqual(clean({"night_hours": "07-09"}), {"night_hours": "7-9"})
+        for wrong in ("24-7", "23-24", "-1-7", "23", "23-7-8", "23:00-7", " 23-7", "23-7\n", "", None, 23, [23, 7]):
+            self.assertEqual(clean({"night_hours": wrong}), {}, wrong)
+
+    def test_every_default_is_a_valid_value(self):
+        self.assertEqual(clean(DEFAULTS), {s.key: s.default for s in SETTINGS})
+        self.assertEqual(len({s.key for s in SETTINGS}), len(SETTINGS))
+
+    def test_schema_only_goes_out_when_asked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            store = ConfigStore(path)
+            answer = store.update({})  # what the page sends to get it
+            self.assertEqual(answer["schema"], SCHEMA)
+            self.assertEqual(answer["theme"], "graphite")
+            self.assertFalse(path.exists())  # nothing changed: nothing written
+            store.update({"theme": "neon"})
+            self.assertNotIn("schema", store.read())  # not with the data every second
+            self.assertNotIn("schema", json.loads(path.read_text(encoding="utf-8")))
 
     def test_fan_names_and_cpu_fan(self):
         out = clean({"fan_names": {"Fan 2": "  Radiator  ", "Fan 3": "   "}, "cpu_fan": "Fan 2"})

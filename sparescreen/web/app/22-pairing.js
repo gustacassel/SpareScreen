@@ -49,6 +49,7 @@
       lastHeard = Date.now();
       $("status").className = "dot on";
       loadTrend();
+      loadSchema();
     };
     events.onmessage = function (e) { lastHeard = Date.now(); render(JSON.parse(e.data)); };
     events.addEventListener("ping", function () { lastHeard = Date.now(); });

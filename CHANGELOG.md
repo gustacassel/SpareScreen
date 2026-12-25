@@ -4,6 +4,52 @@ All notable changes to SpareScreen are listed here.
 The format follows [Keep a Changelog](https://keepachangelog.com/) and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Settings for units: temperatures in °C or °F, and the clock in 24 h or 12 h.
+- Night hours can start and end at any hour, not just three presets.
+- PCs with more than one graphics card: all of them are read (NVIDIA, and AMD/Intel where
+  available), not just the first. The others show on the Hardware screen with usage and
+  temperature, and get heat alerts too.
+- If a new version stops working in its first minute, or never gets to work, SpareScreen
+  puts the previous one back by itself, says so in the window and doesn't offer that
+  version again.
+- The SpareScreen window's Status tab says when some data can't be read, and which. The
+  full error goes to the terminal or the log, once.
+- The previous run's log is kept as `sparescreen.log.1`, so the reason for a crash survives
+  the restart.
+
+### Changed
+
+- Each data source is read on its own: a slow one no longer delays the others, and readings
+  come at a steady pace.
+- With no dashboard or SpareScreen window open, the PC is read every 5 seconds instead of
+  every second. Opening one goes back to full speed at once.
+- Easier on old phones: only the screen in view is drawn, and only the values that changed.
+- Each setting is defined in one place (`config.py`); the phone's settings screen builds
+  itself from it.
+- After an update, the previous file (`<name>.old`) is kept until the new version has run
+  and answered for a minute.
+
+### Fixed
+
+- A hung or failing `nvidia-smi` no longer takes the CPU, RAM and everything else on the
+  Hardware screen with it.
+- Network speed no longer counts VPN, virtual machine, container and loopback traffic
+  twice, and doesn't jump when an adapter connects or disconnects.
+- The night clock no longer runs off the side of the screen in portrait.
+
+### Security
+
+- Updates can be checked against a minisign (Ed25519) signature of `SHA256SUMS`; it becomes
+  mandatory once the project's public key is built in.
+- The build and test workflows use actions pinned by commit, and the executables are built
+  with packages pinned by version.
+- An update must report exactly the version it was offered as, so an old release can't be
+  passed off as a new one.
+
 ## [0.18.0] - 2026-12-07
 
 ### Added

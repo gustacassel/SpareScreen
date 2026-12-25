@@ -2,6 +2,7 @@
 
   var allScreens = Array.prototype.slice.call(document.querySelectorAll(".screen"));
   var current = 0;
+  var activeScreen = "";  // data-name of the one showing
   var rotateTimer = null;
   var fixed = params.get("screen");
 
@@ -37,6 +38,8 @@
       for (var j = 0; j < screens.length; j++) tabs.appendChild(el("i", j === current ? "on" : ""));
     }
     $("screen-title").textContent = screens[current].getAttribute("data-title");
+    activeScreen = screens[current].getAttribute("data-name");
+    drawScreen();
   }
 
   function showNamed(name) {
@@ -49,10 +52,9 @@
   // The list of screens changed (music started, photos found...): stay on the same screen,
   // or its neighbor if that one just left.
   function screensChanged() {
-    var active = q(document, ".screen.active");
-    var name = active && active.getAttribute("data-name");
+    var name = activeScreen;
     show(current);
-    if (name) showNamed(name);
+    showNamed(name);
     startRotation();
   }
 

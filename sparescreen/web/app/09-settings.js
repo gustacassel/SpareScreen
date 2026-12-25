@@ -16,81 +16,109 @@
     return b;
   }
 
-  function fillChips(id, chips) {
-    var box = $(id);
+  function fillChips(box, chips) {
     box.innerHTML = "";
     for (var i = 0; i < chips.length; i++) box.appendChild(chips[i]);
   }
 
+  function save(key, value) {
+    var changes = {};
+    changes[key] = value;
+    saveConfig(changes);
+  }
+
+  // One control per kind of setting (see Setting in the agent's config.py).
+  var CONTROLS = {
+    choice: function (box, s) {
+      fillChips(box, s.options.map(function (opt) {
+        return chip(opt[1], cfg[s.key] === opt[0], function () {
+          save(s.key, opt[0]);
+          if (AFTER_CHANGE[s.key]) AFTER_CHANGE[s.key](opt[0]);
+        }, opt[2] ? [opt[2], opt[3]] : null);
+      }));
+    },
+    list: function (box, s) {
+      fillChips(box, s.options.map(function (opt) {
+        var on = cfg[s.key].indexOf(opt[0]) >= 0;
+        return chip(opt[1], on, function () {
+          var list = cfg[s.key].filter(function (v) { return v !== opt[0]; });
+          if (!on) list.push(opt[0]);
+          if (list.length) save(s.key, list);  // at least one
+        });
+      }));
+    },
+    hours: renderHours,
+    fan: function (box, s) {
+      var fans = fanKeys.filter(function (k) { return k !== "GPU"; });
+      fillChips(box, [null].concat(fans).map(function (key) {
+        return chip(key === null ? "None" : fanName(key), cfg[s.key] === key, function () { save(s.key, key); });
+      }));
+    },
+    fan_names: renderFanFields
+  };
+
+  var AFTER_CHANGE = {
+    sound: function (on) { if (on) { unlockAudio(); chime(); } },  // sound sample
+    burn_in: function () { shiftContent(); }
+  };
+
+  var settingRows = {};  // key -> {box, note}, built once the definitions arrive
+
+  function buildSettings() {
+    $("set-rows").innerHTML = "";
+    schema.forEach(function (s) {
+      if (!CONTROLS[s.kind]) return;
+      var line = el("div", "set-row");
+      var label = el("span", "set-label", s.label);
+      var note = el("small", "", s.note);
+      label.appendChild(note);
+      line.appendChild(label);
+      var box = el("div", "chips");
+      line.appendChild(box);
+      $("set-rows").appendChild(line);
+      settingRows[s.key] = { box: box, note: note };
+    });
+  }
+
   function renderSettings() {
-    fillChips("set-theme", THEMES.map(function (name) {
-      var info = THEME_INFO[name];
-      return chip(info[0], name === cfg.theme, function () { saveConfig({ theme: name }); }, [info[1], info[2]]);
-    }));
-    fillChips("set-heat-alerts", [[true, "On"], [false, "Off"]].map(function (opt) {
-      return chip(opt[1], cfg.heat_alerts === opt[0], function () { saveConfig({ heat_alerts: opt[0] }); });
-    }));
-    fillChips("set-game-mode", [[true, "On"], [false, "Off"]].map(function (opt) {
-      return chip(opt[1], cfg.game_mode === opt[0], function () { saveConfig({ game_mode: opt[0] }); });
-    }));
-    fillChips("set-screens", ["hardware", "ai", "pc", "music", "photos"].map(function (name) {
-      var on = cfg.screens.indexOf(name) >= 0;
-      return chip(SCREEN_NAMES[name], on, function () {
-        var list = cfg.screens.filter(function (s) { return s !== name; });
-        if (!on) list.push(name);
-        if (list.length) saveConfig({ screens: list });  // at least one screen
+    if (!schema) return;  // still "Loading..."
+    if (!$("set-rows").querySelector(".set-row")) buildSettings();
+    schema.forEach(function (s) {
+      if (settingRows[s.key]) CONTROLS[s.kind](settingRows[s.key].box, s);
+    });
+    if (settingRows.update_check) {
+      setText(settingRows.update_check.note, !updateInfo ? "" : updateInfo.latest
+        ? updateInfo.latest + " is out: update from the PC window"
+        : "you have " + updateInfo.version);
+    }
+  }
+
+  // Start and end hour. The browser's own list: any phone has a good one, however small.
+  function renderHours(box, s) {
+    if (box.contains(document.activeElement)) return;  // its list is open
+    box.innerHTML = "";
+    nightHours().forEach(function (value, i, hours) {
+      var field = el("label", "hour-field");
+      field.appendChild(el("span", "", i ? "to" : "from"));
+      var select = el("select");
+      for (var h = 0; h < 24; h++) {
+        var option = el("option", "", timeText(h, 0));
+        option.value = h;
+        select.appendChild(option);
+      }
+      select.value = value;
+      select.addEventListener("change", function () {
+        hours[i] = Number(select.value);
+        select.blur();
+        save(s.key, hours.join("-"));
       });
-    }));
-    fillChips("set-photo-seconds", [5, 10, 20, 30, 60].map(function (s) {
-      return chip(s < 60 ? s + " s" : "1 min", cfg.photo_seconds === s, function () { saveConfig({ photo_seconds: s }); });
-    }));
-    fillChips("set-rotate", ROTATE_OPTIONS.map(function (opt) {
-      return chip(opt[1], cfg.rotate === opt[0], function () { saveConfig({ rotate: opt[0] }); });
-    }));
-    fillChips("set-notify", [[true, "On"], [false, "Off"]].map(function (opt) {
-      return chip(opt[1], cfg.notify === opt[0], function () { saveConfig({ notify: opt[0] }); });
-    }));
-    fillChips("set-sound", [[true, "On"], [false, "Off"]].map(function (opt) {
-      return chip(opt[1], cfg.sound === opt[0], function () {
-        saveConfig({ sound: opt[0] });
-        if (opt[0]) { unlockAudio(); chime(); }  // sound sample
-      });
-    }));
-    renderFanFields();
-    // Which fan to show on the CPU card: each motherboard plugs the cooler into a different header.
-    var cpuFanChoices = [[null, "None"]].concat(fanKeys.filter(function (k) { return k !== "GPU"; })
-      .map(function (k) { return [k, fanName(k)]; }));
-    fillChips("set-cpu-fan", cpuFanChoices.map(function (opt) {
-      return chip(opt[1], cfg.cpu_fan === opt[0], function () { saveConfig({ cpu_fan: opt[0] }); });
-    }));
-    // Headless check of Claude Code limits for desktop/IDE users (spends a tiny bit of quota).
-    fillChips("set-claude-limits", [[false, "Off"], [true, "Every 10 min while in use"]].map(function (opt) {
-      return chip(opt[1], cfg.claude_limits === opt[0], function () { saveConfig({ claude_limits: opt[0] }); });
-    }));
-    fillChips("set-burn-in", [[true, "On"], [false, "Off"]].map(function (opt) {
-      return chip(opt[1], cfg.burn_in === opt[0], function () { saveConfig({ burn_in: opt[0] }); shiftContent(); });
-    }));
-    fillChips("set-night-mode", [["off", "Off"], ["dim", "Dim"], ["clock", "Clock only"]].map(function (opt) {
-      return chip(opt[1], cfg.night_mode === opt[0], function () { saveConfig({ night_mode: opt[0] }); });
-    }));
-    fillChips("set-night-hours", [["22-7", "22:00–07:00"], ["23-7", "23:00–07:00"], ["0-8", "00:00–08:00"]].map(function (opt) {
-      return chip(opt[1], cfg.night_hours === opt[0], function () { saveConfig({ night_hours: opt[0] }); });
-    }));
-    // Over USB the PC can turn the phone's real brightness down, or the screen off.
-    fillChips("set-update-check", [[true, "On"], [false, "Off"]].map(function (opt) {
-      return chip(opt[1], cfg.update_check === opt[0], function () { saveConfig({ update_check: opt[0] }); });
-    }));
-    $("set-update-note").textContent = !updateInfo ? "" : updateInfo.latest
-      ? updateInfo.latest + " is out: update from the PC window"
-      : "you have " + updateInfo.version;
-    fillChips("set-usb-screen", [["keep", "Keep"], ["dim", "Dim"], ["off", "Off"]].map(function (opt) {
-      return chip(opt[1], cfg.usb_screen === opt[0], function () { saveConfig({ usb_screen: opt[0] }); });
-    }));
+      field.appendChild(select);
+      box.appendChild(field);
+    });
   }
 
   // One field per fan. Does not redraw while someone is typing.
-  function renderFanFields() {
-    var box = $("set-fans");
+  function renderFanFields(box) {
     if (box.contains(document.activeElement)) return;
     box.innerHTML = "";
     if (!fanKeys.length) box.appendChild(el("span", "detail", "no fans found"));
@@ -117,6 +145,7 @@
   function openSettings() {
     settingsOpen = true;
     stopRotation();
+    loadSchema();
     renderSettings();
     $("settings").className = "settings open";
     renderConnect();

@@ -124,7 +124,8 @@ and with no mandatory app. That's this project's niche.
    macOS, Intel GPUs on Linux, focus on GNOME/KDE Wayland (not allowed by those desktops).
 5. **Translations.** The interface is English only; maybe add other languages later.
 6. **Test real devices:** iPhone/iPad over Wi-Fi, very old Android, tablets; USB with a
-   data cable; AMD and Intel GPUs on real machines.
+   data cable; AMD and Intel GPUs on real machines; a PC with more than one graphics card;
+   network speed with a VPN in use (only real adapters are counted now).
 7. **More widgets:** FPS.
    - ✅ **Photos and scrolling text** (the original idea): a Photos screen from a folder
      picked in the PC window, and a message along the bottom of every screen.
@@ -181,9 +182,11 @@ and with no mandatory app. That's this project's niche.
   (apps on a USB phone), pairing code rotation and growing lockouts, framing, unbounded
   reads, `/whoami` readable by any site. Still open, accepted for now:
   - Updates: `SHA256SUMS` comes from the same release, so it proves the download wasn't
-    damaged, not who made it. Sign it with a key kept offline (minisign/Ed25519) and check
-    it against a public key inside SpareScreen; pin the workflow's actions by commit and
-    its build packages by version; turn on GitHub's immutable releases.
+    damaged, not who made it. ✅ The check of a minisign (Ed25519) signature is built
+    (`signing.py`), and the workflow's actions and build packages are pinned. Still to do:
+    create the key offline, put the public key in `update.py` (`PUBLIC_KEY`) and sign each
+    release (steps in the README); pin the Linux build image; GitHub's immutable releases
+    (needs a draft release first, since files are added after publishing).
   - Someone on the same Wi-Fi answering for the PC's `.local` name could catch the pairing
     when the phone moves to it (same family as plain HTTP on Wi-Fi, documented). A
     challenge in `/whoami` signed with the device's key would close it.
@@ -223,9 +226,9 @@ and with no mandatory app. That's this project's niche.
     Fedora (now `ssl_context()`). Still to try on real machines: music, sleep, sensors;
     macOS not tried at all.
   - An "update automatically" option, besides "notify" and off.
-  - Put the old file back by itself if the new version starts but then fails (today the
-    test run catches a file that can't start at all; `<name>.old` is deleted once the new
-    one is up).
+  - ✅ Put the old file back by itself if the new version starts but then fails (a watcher
+    started from `<name>.old`; tried on packaged Windows and Linux builds, not on macOS).
+    Protection starts with the update after the release that ships it.
 
 ## Decisions
 

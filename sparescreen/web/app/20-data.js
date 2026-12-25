@@ -10,7 +10,25 @@
     else if (version !== codeVersion) location.reload();
   }
 
+  var latest = null;  // the last reading
+
+  // What each screen shows. Only the one in view is drawn: when it comes into view (show)
+  // and on every reading while it stays there.
+  var DRAW = {
+    hardware: function (d) { renderHardware(d.system); drawHardwareTrend(); },
+    ai: function (d) { renderAi(d, d.time); },
+    pc: function (d) { renderPc(d.system, d.activity, d.time); renderMedia(d.media); drawNetTrend(); },
+    music: function (d) { renderMusic(d.media); },
+    game: function (d) { renderGame(d.system, d.activity, d.time); renderFps(d.fps); }
+  };  // the photos change on their own (24-photos.js)
+
+  function drawScreen() {
+    if (!latest || nightClockOn() || offlineOn) return;  // the night clock and "disconnected" cover it all
+    if (DRAW[activeScreen]) DRAW[activeScreen](latest);
+  }
+
   function render(data) {
+    latest = data;
     lastData = Date.now();
     var wasAsleep = pcAsleep;
     pcAsleep = !!(data.power && data.power.asleep);
@@ -21,14 +39,14 @@
     }
     updateInfo = data.update || null;
     checkVersion(data.dev);
+    if (data.system && data.system.fans) fanKeys = data.system.fans.map(function (f) { return f.name; });
     onServerConfig(data.config);
-    renderHardware(data.system);
+
+    // These go on whatever the screen: alerts, chart points, the top bar.
     checkHeat(data.system);
-    renderAi(data, data.time);
-    renderPc(data.system, data.activity, data.time);
+    watchTools(data);
     recordTrend(data);
     renderPhone(data.phone);
-    renderMedia(data.media);
 
     // Game mode and the music screen change which screens rotate.
     var wasGame = gameOn, wasMusic = musicOn;
@@ -42,9 +60,7 @@
     }
     watchPhotos(data.photos);
     renderBanner(cfg.banner);
-    renderMusic(data.media);
-    renderGame(data.system, data.activity, data.time);
-    renderFps(data.fps);
+    drawScreen();
   }
 
   function request(method, url, body, done) {

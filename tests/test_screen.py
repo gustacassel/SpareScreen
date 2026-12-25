@@ -29,6 +29,9 @@ class WhenTest(unittest.TestCase):
         self.assertTrue(screen.in_night_hours("0-8", at(0)))
         self.assertFalse(screen.in_night_hours("0-8", at(12)))
         self.assertFalse(screen.in_night_hours(None, at(3)))
+        self.assertTrue(screen.in_night_hours("13-15", at(14)))
+        self.assertFalse(screen.in_night_hours("13-15", at(15)))
+        self.assertTrue(screen.in_night_hours("8-8", at(8)) and screen.in_night_hours("8-8", at(7)))  # all day
 
     def test_locked_pc_or_night_with_night_mode(self):
         self.assertEqual(screen.wanted(Config(), at(12), locked=True), "dim")

@@ -16,5 +16,3 @@
       }, function () {});
     } catch (e) { /* not allowed here */ }
   }
-
-  function known(value) { return value !== null && value !== undefined; }

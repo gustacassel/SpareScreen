@@ -1,4 +1,5 @@
-"""PyInstaller entry point: the packaged app runs the same main() as `python -m sparescreen`.
+"""PyInstaller entry point: the packaged app runs the same main() as `python -m sparescreen`,
+wrapped by update.run(), which watches over a new version right after an update.
 
 Build (see .github/workflows/release.yml):
     pyinstaller --onefile --name sparescreen --add-data "sparescreen/web<sep>sparescreen/web" \
@@ -11,5 +12,6 @@ from __future__ import annotations
 import sys
 
 from sparescreen.cli import main
+from sparescreen.update import run
 
-sys.exit(main())
+sys.exit(run(main))

@@ -17,7 +17,7 @@
     box.appendChild(head);
     var bar = el("div", "bar");
     var fill = el("div", "bar-fill");
-    fill.style.transition = "none";  // rebuilt every second: no animation from zero
+    fill.style.transition = "none";  // rebuilt when something changes: no animation from zero
     if (!win.renewed) {
       fill.style.width = Math.min(win.percent, 100) + "%";
       fill.style.background = levelColor(win.percent);
@@ -36,7 +36,8 @@
     return box;
   }
 
-  // Alerts: compare each session's status with the previous reading.
+  // Alerts: compare each session's status with the previous reading. For every tool, shown
+  // or not, and whatever the screen.
   var lastStatus = {};
   var justDone = {};  // session id -> highlight until (ms)
 
@@ -55,6 +56,13 @@
         }
       }
       lastStatus[s.id] = s.status;
+    }
+  }
+
+  function watchTools(data) {
+    for (var i = 0; i < AI_TOOLS.length; i++) {
+      var tool = data[AI_TOOLS[i]];
+      if (tool && tool.installed) watchSessions(tool, tool.sessions);
     }
   }
 
@@ -123,15 +131,13 @@
   }
 
   function renderMinor(tools) {
-    var box = $("ai-minor");
-    box.innerHTML = "";
-    for (var i = 0; i < tools.length; i++) {
+    setChildren($("ai-minor"), tools.map(function (tool) {
       var line = el("span");
-      line.appendChild(el("b", "", tools[i].name.toUpperCase()));
-      line.appendChild(document.createTextNode(" · " + shortNumber(weekTokens(tools[i])) + " this week"));
-      box.appendChild(line);
-    }
-    box.className = "ai-minor" + (tools.length ? " on" : "");
+      line.appendChild(el("b", "", tool.name.toUpperCase()));
+      line.appendChild(document.createTextNode(" · " + shortNumber(weekTokens(tool)) + " this week"));
+      return line;
+    }));
+    setClass($("ai-minor"), "ai-minor" + (tools.length ? " on" : ""));
   }
 
   function renderAi(data, now) {
@@ -140,7 +146,6 @@
       var tool = data[AI_TOOLS[i]];
       if (!tool || !tool.installed) continue;
       installed.push(tool);
-      watchSessions(tool, tool.sessions);  // alerts for every tool, shown or not
       if (inUse(tool)) active.push(tool);
       else if (weekTokens(tool) > 0) earlier.push(tool);
     }
@@ -148,15 +153,14 @@
     renderMinor(active.length ? earlier : []);
     var grid = $("ai-grid");
     // "dual" is the compact layout for two or more; "triple" squeezes it a little further.
-    grid.className = "ai-grid " + (tools.length > 1 ? "dual" : "single") + (tools.length > 2 ? " triple" : "");
-    grid.innerHTML = "";
+    setClass(grid, "ai-grid " + (tools.length > 1 ? "dual" : "single") + (tools.length > 2 ? " triple" : ""));
     if (!tools.length) {
       var empty = el("div", "card ai-card");
       empty.appendChild(el("h2", "", "AI TOOLS"));
       empty.appendChild(el("div", "detail", "No AI coding tool found on this PC. SpareScreen shows " +
                                             "Claude Code, Codex and Gemini CLI usage when they are installed."));
-      grid.appendChild(empty);
+      setChildren(grid, [empty]);
       return;
     }
-    for (var j = 0; j < tools.length; j++) grid.appendChild(toolCard(tools[j], now));
+    setChildren(grid, tools.map(function (tool) { return toolCard(tool, now); }));
   }

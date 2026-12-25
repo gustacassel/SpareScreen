@@ -1,46 +1,100 @@
 """Page preferences, saved on the PC in ~/.sparescreen/config.json.
 
-The settings screen on the phone sends changes via POST /config; the agent
-validates, saves and sends the config back along with the data (`config` field).
+SETTINGS below is the only place where a setting is defined: its values, its texts and
+its default. It drives both what the agent accepts (`clean`) and the settings screen on
+the phone, which builds itself from it (web/app/09-settings.js).
+
+The settings screen sends changes via POST /config; the agent validates, saves and sends
+the config back along with the data (`config` field). The answer to that POST also carries
+the definitions (`schema`): the page asks for them once, with an empty change, instead of
+getting them again every second.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import threading
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from .shapes import Json
 
-THEMES = ("graphite", "oled", "terracotta", "neon", "terminal", "light")
-SCREENS = ("hardware", "ai", "pc", "music", "photos")  # the game screen only shows in game mode
-ROTATE = (0, 10, 20, 30, 60)  # seconds; 0 = does not switch by itself
-NIGHT_MODES = ("off", "dim", "clock")  # what the screen shows during night hours
-NIGHT_HOURS = ("22-7", "23-7", "0-8")  # "start-end", in the phone's local time
-USB_SCREEN = ("keep", "dim", "off")  # what to do with a USB phone's screen (see screen.py)
-PHOTO_SECONDS = (5, 10, 20, 30, 60)  # how long each photo stays on the Photos screen
+
+@dataclass(frozen=True)
+class Setting:
+    """One row of the settings screen. `kind` says what it holds and which control it gets:
+
+    "choice"     one of `options`, each (value, label); a theme also has its two sample colors
+    "list"       one or more of `options`, kept in their order
+    "hours"      "start-end", full hours in the phone's local time ("23-7")
+    "fan"        the original name of a fan, or None
+    "fan_names"  {original name: the user's name for it}
+    """
+
+    key: str
+    kind: str
+    default: Any
+    label: str
+    options: tuple[tuple[Any, ...], ...] = ()
+    note: str = ""  # small text under the label
+
+
+ON_OFF = ((True, "On"), (False, "Off"))
+
+SETTINGS = (  # in the order the settings screen shows them
+    Setting("theme", "choice", "graphite", "Theme", (  # colors: card background, accent
+        ("graphite", "Graphite", "#151a20", "#4fa3ff"),
+        ("oled", "OLED", "#000000", "#4fa3ff"),
+        ("terracotta", "Terracotta", "#27211b", "#d97757"),
+        ("neon", "Neon", "#190a3a", "#00f5d4"),
+        ("terminal", "Terminal", "#04110a", "#39ff7a"),
+        ("light", "Light", "#ffffff", "#2f80ed"))),
+    # The game screen isn't here: it only shows in game mode.
+    Setting("screens", "list", ["hardware", "ai", "pc", "music", "photos"], "Screens", (
+        ("hardware", "Hardware"), ("ai", "AI"), ("pc", "PC"), ("music", "Music"), ("photos", "Photos"))),
+    Setting("rotate", "choice", 20, "Switch screens", (  # seconds; 0 = does not switch by itself
+        (0, "Off"), (10, "10 s"), (20, "20 s"), (30, "30 s"), (60, "1 min"))),
+    Setting("photo_seconds", "choice", 10, "Each photo", (
+        (5, "5 s"), (10, "10 s"), (20, "20 s"), (30, "30 s"), (60, "1 min"))),
+    # Only how the page writes them: the agent always sends Celsius and epoch times.
+    Setting("temp_unit", "choice", "c", "Temperature", (("c", "°C"), ("f", "°F"))),
+    Setting("clock", "choice", "24h", "Clock", (("24h", "24 h"), ("12h", "12 h"))),
+    Setting("notify", "choice", True, "Claude alerts", ON_OFF),
+    Setting("sound", "choice", True, "Alert sound", ON_OFF),
+    # Headless check of Claude Code limits, for desktop/IDE users (spends a tiny bit of quota).
+    Setting("claude_limits", "choice", False, "Check Claude limits", (
+        (False, "Off"), (True, "Every 10 min while in use"))),
+    # Alert when the CPU, a GPU or a drive stays near its limit.
+    Setting("heat_alerts", "choice", True, "Heat alerts", ON_OFF),
+    # While a game runs, show only the game screen.
+    Setting("game_mode", "choice", True, "Game mode", ON_OFF),
+    # Shift the content a few pixels every minute (protects OLED screens).
+    Setting("burn_in", "choice", True, "Burn-in protection", ON_OFF),
+    # What the page shows during the night hours.
+    Setting("night_mode", "choice", "off", "Night mode", (("off", "Off"), ("dim", "Dim"), ("clock", "Clock only"))),
+    Setting("night_hours", "hours", "23-7", "Night hours"),
+    # What to do with a USB phone's real screen (see screen.py).
+    Setting("usb_screen", "choice", "keep", "Phone screen (USB)", (("keep", "Keep"), ("dim", "Dim"), ("off", "Off")),
+            note="PC locked or night"),
+    Setting("fan_names", "fan_names", {}, "Fan names"),  # e.g. "Fan 2" -> "Radiator"
+    # The user's choice, none by default: each motherboard plugs the cooler into a different header.
+    Setting("cpu_fan", "fan", None, "Fan on CPU card"),
+    # Ask GitHub now and then for a newer release (see update.py).
+    Setting("update_check", "choice", True, "Check for updates", ON_OFF),
+)
+
+# What the page needs to build the settings screen (the values themselves are in the config).
+SCHEMA: list[Json] = [{"key": s.key, "kind": s.kind, "label": s.label, "options": s.options, "note": s.note}
+                      for s in SETTINGS]
+
+SCREENS = tuple(option[0] for s in SETTINGS if s.key == "screens" for option in s.options)
 BANNER_MAX = 200  # characters of the scrolling message
 
-DEFAULTS: Json = {
-    "theme": "graphite",
-    "screens": list(SCREENS),
-    "rotate": 20,
-    "notify": True,
-    "sound": True,
-    "fan_names": {},  # original name -> user-given name (e.g. "Fan 2" -> "Radiator")
-    "cpu_fan": None,  # which fan shows on the CPU card (user's choice; none by default)
-    "claude_limits": False,  # headless check of Claude Code limits (spends a tiny bit of quota)
-    "burn_in": True,  # shift the content a few pixels every minute (protects OLED screens)
-    "game_mode": True,  # while a game runs, show only the game screen
-    "heat_alerts": True,  # alert when the CPU, GPU or a drive stays near its limit
-    "usb_screen": "keep",  # phone on USB while the PC is locked or at night: keep, dim or off
-    "night_mode": "off",
-    "night_hours": "23-7",
-    "update_check": True,  # ask GitHub now and then for a newer release (see update.py)
-    "photo_seconds": 10,
-    "banner": "",  # the scrolling message at the bottom; written in the PC window only
-}
+DEFAULTS: Json = {s.key: s.default for s in SETTINGS}
+DEFAULTS["banner"] = ""  # the scrolling message at the bottom; written in the PC window only
 
 CONFIG_FILE = Path.home() / ".sparescreen" / "config.json"
 MAX_GAMES = 100
@@ -61,41 +115,41 @@ def clean_games(saved: object) -> Json:
     return {"my_games": mine[:MAX_GAMES], "not_games": [p for p in others if p][:MAX_GAMES]}
 
 
+def _valid(setting: Setting, value: Any) -> Any:
+    """The value as it should be kept; ValueError if it isn't one this setting takes."""
+    if setting.kind == "choice":
+        for option in setting.options:
+            # True == 1 and False == 0 in Python, but "rotate": false is not "never".
+            if option[0] == value and isinstance(option[0], bool) == isinstance(value, bool):
+                return option[0]
+    elif setting.kind == "list" and isinstance(value, list):
+        wanted = ["ai" if v == "claude" else v for v in value]  # the "claude" screen was renamed to "ai"
+        chosen = [option[0] for option in setting.options if option[0] in wanted]
+        if chosen:  # at least one
+            return chosen
+    elif setting.kind == "hours" and isinstance(value, str):
+        match = re.fullmatch(r"([0-9]{1,2})-([0-9]{1,2})", value)
+        if match and int(match[1]) < 24 and int(match[2]) < 24:
+            return f"{int(match[1])}-{int(match[2])}"
+    elif setting.kind == "fan" and (value is None or isinstance(value, str)):
+        return value[:20] if value else None
+    elif setting.kind == "fan_names" and isinstance(value, dict):  # empty name = back to the original name
+        return {str(fan)[:20]: name.strip()[:16]
+                for fan, name in value.items() if isinstance(name, str) and name.strip()}
+    raise ValueError(setting.key)
+
+
 def clean(data: object) -> Json:
     """Keeps only valid keys and values; the rest is ignored."""
     if not isinstance(data, dict):
         return {}
     out: Json = {}
-    if data.get("theme") in THEMES:
-        out["theme"] = data["theme"]
-    if isinstance(data.get("screens"), list):
-        wanted = ["ai" if s == "claude" else s for s in data["screens"]]  # "claude" was renamed to "ai"
-        screens = [s for s in SCREENS if s in wanted]
-        if screens:  # at least one screen
-            out["screens"] = screens
-    if data.get("rotate") in ROTATE:
-        out["rotate"] = data["rotate"]
-    for key in ("notify", "sound", "claude_limits", "burn_in", "game_mode", "heat_alerts",
-                "update_check"):
-        if isinstance(data.get(key), bool):
-            out[key] = data[key]
-    if data.get("night_mode") in NIGHT_MODES:
-        out["night_mode"] = data["night_mode"]
-    if data.get("usb_screen") in USB_SCREEN:
-        out["usb_screen"] = data["usb_screen"]
-    if data.get("photo_seconds") in PHOTO_SECONDS:
-        out["photo_seconds"] = data["photo_seconds"]
-    if data.get("night_hours") in NIGHT_HOURS:
-        out["night_hours"] = data["night_hours"]
-    if "cpu_fan" in data and (data["cpu_fan"] is None or isinstance(data["cpu_fan"], str)):
-        out["cpu_fan"] = data["cpu_fan"][:20] if data["cpu_fan"] else None
-    names = data.get("fan_names")
-    if isinstance(names, dict):  # empty name = back to the original name
-        out["fan_names"] = {
-            str(fan)[:20]: name.strip()[:16]
-            for fan, name in names.items()
-            if isinstance(name, str) and name.strip()
-        }
+    for setting in SETTINGS:
+        if setting.key in data:
+            try:
+                out[setting.key] = _valid(setting, data[setting.key])
+            except ValueError:
+                pass
     return out
 
 
@@ -141,7 +195,7 @@ class ConfigStore:
         with self._lock:
             self._games = clean_games({"my_games": self._games["my_games"] if my_games is None else my_games,
                                        "not_games": self._games["not_games"] if not_games is None else not_games})
-        self.update({})
+            self._save()
 
     def photos_dir(self) -> str | None:
         with self._lock:
@@ -151,20 +205,27 @@ class ConfigStore:
         """From the PC window only (POST /config ignores it)."""
         with self._lock:
             self._photos_dir = folder or None
-        self.update({})
+            self._save()
 
     def set_banner(self, text: str) -> None:
         """From the PC window only (POST /config ignores it)."""
         with self._lock:
             self._config["banner"] = " ".join(text.split())[:BANNER_MAX]
-        self.update({})
+            self._save()
 
     def update(self, changes: object) -> Json:
+        """Applies the valid changes; answers with the config and what each setting takes."""
+        valid = clean(changes)
         with self._lock:
-            self._config.update(clean(changes))
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
-            saved = dict(self._config, screens_known=list(SCREENS), photos_dir=self._photos_dir, **self._games)
-            tmp.write_text(json.dumps(saved, indent=2), encoding="utf-8")
-            os.replace(tmp, self.path)
-            return dict(self._config)
+            if valid:  # the page also asks with no changes, just to get the schema
+                self._config.update(valid)
+                self._save()
+            return dict(self._config, schema=SCHEMA)
+
+    def _save(self) -> None:
+        """Writes the file; call it holding the lock."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        saved = dict(self._config, screens_known=list(SCREENS), photos_dir=self._photos_dir, **self._games)
+        tmp.write_text(json.dumps(saved, indent=2), encoding="utf-8")
+        os.replace(tmp, self.path)

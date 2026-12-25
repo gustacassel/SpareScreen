@@ -30,6 +30,12 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual([p[0] for p in data["points"]], [1000, 1002])
         self.assertEqual([p[cpu] for p in data["points"]], [10, 40])
 
+    def test_readings_a_moment_early_still_make_a_point(self):
+        h = history.History()
+        for stamp in (1000.0, 1001.0, 1001.99, 3000.0, 3001.0, 3001.99):
+            h.add(snapshot(stamp))
+        self.assertEqual([p[0] for p in h.read()["points"]], [3000.0, 3002.0])
+
     def test_missing_values_and_no_gpu(self):
         h = history.History()
         h.add(snapshot(1000, temp=None, gpu={"percent": True}))  # a bool is not a reading

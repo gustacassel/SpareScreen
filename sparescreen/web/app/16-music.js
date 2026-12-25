@@ -3,8 +3,10 @@
   var musicStatus = "";  // "playing" or "paused", from the last reading (or the last press)
 
   function setPlayIcon() {
-    $("mc-play").setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href",
-                                musicStatus === "paused" ? "#i-play" : "#i-pause");
+    var name = musicStatus === "paused" ? "#i-play" : "#i-pause";
+    if ($("mc-play").getAttribute("xlink:href") !== name) {
+      $("mc-play").setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", name);
+    }
   }
 
   // Previous, play/pause and next: sent to the PC, which passes them to the player.
@@ -35,28 +37,28 @@
     var any = false;
     for (var i = 0; i < musicButtons.length; i++) {
       var on = !!controls[musicButtons[i].getAttribute("data-action")];
-      musicButtons[i].disabled = !on;
+      if (musicButtons[i].disabled === on) musicButtons[i].disabled = !on;
       any = any || on;
     }
-    $("music-controls").style.display = any ? "" : "none";
+    setStyle($("music-controls"), "display", any ? "" : "none");
     setPlayIcon();
   }
 
   function renderMusic(media) {
     if (!media || !media.playing || !media.title) return;
     var card = $("music-art").parentNode.parentNode;
-    card.className = "card music" + (media.status === "paused" ? " paused" : "");
+    setClass(card, "card music" + (media.status === "paused" ? " paused" : ""));
     setImage($("music-art"), $("music-art").parentNode, "has-art", media.art);
     setImage($("music-app-icon"), $("music-app-icon").parentNode, "has-icon", media.app_icon);
-    $("music-app").textContent = media.app || "";
-    $("music-title").textContent = media.title;
-    $("music-artist").textContent = media.artist || "";
-    $("music-album").textContent = media.album || "";
+    setText($("music-app"), media.app);
+    setText($("music-title"), media.title);
+    setText($("music-artist"), media.artist);
+    setText($("music-album"), media.album);
     var hasTime = known(media.position) && media.duration;
-    $("music-bar").parentNode.style.display = hasTime ? "" : "none";
-    $("music-bar").style.width = hasTime ? Math.min(100, 100 * media.position / media.duration) + "%" : "0";
-    $("music-pos").textContent = hasTime ? minutes(media.position) : "";
-    $("music-dur").textContent = hasTime ? minutes(media.duration) : (media.status === "paused" ? "paused" : "");
+    setStyle($("music-bar").parentNode, "display", hasTime ? "" : "none");
+    setStyle($("music-bar"), "width", hasTime ? Math.min(100, 100 * media.position / media.duration) + "%" : "0");
+    setText($("music-pos"), hasTime ? minutes(media.position) : "");
+    setText($("music-dur"), hasTime ? minutes(media.duration) : (media.status === "paused" ? "paused" : ""));
     musicStatus = media.status;
     renderControls(media.controls);
   }

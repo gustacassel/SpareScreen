@@ -9,12 +9,14 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, List, NamedTuple, Optional
 from urllib.parse import parse_qs, urlparse
 
 from . import images, names
+from .faults import Faults
 from .history import History
 from .pairing import LOCAL_ADDRESSES, LOCAL_HOSTS, host_name
+from .sampler import Sampler
 from .shapes import Json, Source
 
 if TYPE_CHECKING:
@@ -24,6 +26,49 @@ if TYPE_CHECKING:
 
 WEB_DIR = Path(__file__).parent / "web"
 APP_DIR = WEB_DIR / "app"
+
+
+# Who may use a route. Enforced in one place (Handler._refused) before the route's code runs.
+PUBLIC = "public"        # anybody on the network: nothing about the PC or what you're doing
+PAIRED = "paired"        # devices that typed the pairing code, and this PC by its own name
+LOCAL = "local"          # this PC by its own name (a phone on USB counts as this PC)
+PANEL = "panel"          # the PC window: this PC, with the window's key in a header
+PANEL_URL = "panel url"  # the same, but the key may come as ?key= (an event stream can't send headers)
+REFUSED = {PAIRED: 401, LOCAL: 403, PANEL: 403, PANEL_URL: 403}
+
+
+class Route(NamedTuple):
+    access: str
+    handler: str                  # the Handler method that answers
+    needs: str = ""               # the feature it belongs to (see make_handler): without it, 404
+    refuse_json: bool = False     # refused with an empty JSON object instead of an error page
+    not_object: Optional[int] = None  # POST: the status for a body that isn't a JSON object
+
+
+# Exact paths; the ones ending in "/" (but the root) also take what comes after it.
+# GET paths that aren't here are the page's files (web/), which are public.
+GET_ROUTES: Dict[str, Route] = {
+    "/whoami": Route(PUBLIC, "_whoami"),
+    "/auth": Route(PUBLIC, "_auth"),
+    "/names": Route(PAIRED, "_names", refuse_json=True),
+    "/history": Route(PAIRED, "_history", refuse_json=True),
+    "/events": Route(PAIRED, "_stream_events"),
+    "/art/": Route(PAIRED, "_art"),
+    "/photos": Route(PAIRED, "_photos", needs="photos", refuse_json=True),
+    "/photo/": Route(PAIRED, "_photo", needs="photos"),
+    "/info": Route(LOCAL, "_info", refuse_json=True),
+    "/panel/state": Route(PANEL, "_panel_state", refuse_json=True),
+    "/panel/events": Route(PANEL_URL, "_stream_alive"),
+}
+# Every POST is also refused when another website's page sent it (Handler._cross_site).
+POST_ROUTES: Dict[str, Route] = {
+    "/pair": Route(PUBLIC, "_pair", needs="pairing"),
+    "/names/works": Route(PAIRED, "_name_works", not_object=404),
+    "/handoff": Route(PAIRED, "_handoff"),
+    "/media": Route(PAIRED, "_media", needs="media", not_object=401),
+    "/config": Route(PAIRED, "_config", needs="config"),
+    "/panel/action": Route(PANEL, "_panel_action", needs="panel", not_object=403),
+}
 
 
 def app_js() -> str:
@@ -42,8 +87,20 @@ class Hub:
         self._payload: Optional[str] = None
         self.snapshot: Json = {}  # the latest one, for the PC window's checks
         self.history = History()  # the last minutes, for the page's small charts
+        self.faults = Faults()    # the sources failing right now, for the PC window
+        self._news: tuple[float, Json] = (0, {})  # see amend()
+
+    def amend(self, values: Json) -> None:
+        """Publishes the latest snapshot with these values changed, without waiting for the
+        next round (the PC is about to sleep). They also win over the round going on now,
+        which may have read the old ones."""
+        self._news = (time.time(), values)
+        self.publish(self.snapshot)
 
     def publish(self, snapshot: Json) -> None:
+        since, values = self._news
+        if snapshot.get("time", 0) <= since:
+            snapshot = dict(snapshot, **values)
         payload = json.dumps(snapshot, separators=(",", ":"))
         with self._cond:
             self._version += 1
@@ -58,20 +115,36 @@ class Hub:
 
 
 class Clients:
-    """Devices with the dashboard open right now (one entry per open data stream)."""
+    """Devices with the dashboard open right now (one entry per open data stream), and
+    whether anybody is looking at the data at all (the sampler slows down when nobody is)."""
+
+    LINGER = 10  # seconds somebody still counts as looking: a page reloading, the PC window's next question
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._ids = itertools.count(1)
         self._open: dict[int, Json] = {}
+        self._seen_at = time.monotonic()  # starting up counts: the first page is probably about to open
+        self.arrived = threading.Event()  # set when somebody looks after nobody did (cleared by the sampler)
+
+    def watching(self) -> bool:
+        return bool(self._open) or time.monotonic() - self._seen_at < self.LINGER
+
+    def seen(self) -> None:
+        """Somebody asked for the data just now (the PC window, every 2 s)."""
+        if not self.watching():
+            self.arrived.set()
+        self._seen_at = time.monotonic()
 
     def add(self, info: Json) -> int:
+        self.seen()
         with self._lock:
             key = next(self._ids)
             self._open[key] = dict(info, since=time.time())
             return key
 
     def remove(self, key: int) -> None:
+        self.seen()
         with self._lock:
             self._open.pop(key, None)
 
@@ -80,26 +153,12 @@ class Clients:
             return [dict(c) for c in self._open.values()]
 
 
-
-def start_sampler(hub: Hub, sources: list[Source], interval: float) -> None:
-    def loop() -> None:
-        while True:
-            snapshot: Json = {"time": time.time()}
-            for source in sources:
-                try:
-                    snapshot[source.name] = source.read()
-                except Exception as exc:  # one failing source does not take down the others
-                    snapshot[source.name] = {"error": str(exc)}
-            hub.publish(snapshot)
-            hub.history.add(snapshot)
-            time.sleep(interval)
-
-    threading.Thread(target=loop, name="sampler", daemon=True).start()
-
-
 def make_handler(hub: Hub, config: Optional[ConfigStore], pairing: Optional[Pairing], info: Optional[Json],
                  clients: Clients, panel: Optional[Panel], media: Any = None,
                  photos: Any = None) -> type[BaseHTTPRequestHandler]:
+    # What a route may need (Route.needs); None: not in use, the route doesn't exist.
+    features: Json = {"config": config, "pairing": pairing, "panel": panel, "media": media, "photos": photos}
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "SpareScreen"  # not "BaseHTTP/0.6 Python/3.x" in every reply
         sys_version = ""
@@ -140,76 +199,47 @@ def make_handler(hub: Hub, config: Optional[ConfigStore], pairing: Optional[Pair
             size = max(0, min(int(self.headers.get("Content-Length") or 0), 10_000))  # -1 would read forever
             return json.loads(self.rfile.read(size) or b"{}")
 
+        # ---- routing: which method answers, and who may ask ------------------------
+
+        def _find(self, routes: Dict[str, Route], path: str) -> tuple[Optional[Route], str]:
+            """The path's route and, for "/art/<this>", what comes after it."""
+            route, rest = routes.get(path), ""
+            if route is None:
+                folder, slash, rest = path[1:].partition("/")
+                route = routes.get(f"/{folder}/") if slash else None
+            if route and route.needs and features[route.needs] is None:
+                route = None
+            return route, rest
+
+        def _refused(self, route: Route, query: str = "") -> bool:
+            """Answers 401 or 403 when this request may not use the route."""
+            allowed = {
+                PUBLIC: lambda: True,
+                PAIRED: self._trusted,
+                LOCAL: self._local,
+                PANEL: self._panel,
+                PANEL_URL: lambda: self._panel(query),
+            }[route.access]()
+            if allowed:
+                return False
+            if route.refuse_json:
+                self._send_json(REFUSED[route.access], {})
+            else:
+                self.send_error(REFUSED[route.access])
+            return True
+
         def do_GET(self) -> None:
             path, _, query = self.path.partition("?")
+            route, rest = self._find(GET_ROUTES, path)
             if path in ("/", "/index.html") and "handoff=" in query:
                 self._redeem(parse_qs(query).get("handoff", [""])[0])
-            elif path == "/whoami":
-                # The page on the phone tries the PC's names; this says "yes, it's this agent".
-                # No data at all, and readable from the page's other address (CORS): only a
-                # page on this same port (SpareScreen's own), so other websites can't use the
-                # id to notice SpareScreen or follow the browser around.
-                origin = self.headers.get("Origin") or ""
-                address = self.server.server_address
-                assert isinstance(address, tuple)  # (host, port): this server is always TCP
-                allowed = [("Access-Control-Allow-Origin", origin), ("Vary", "Origin")] \
-                    if origin and urlparse(origin).port == address[1] else [("Vary", "Origin")]
-                self._send_json(200, {"id": names.INSTANCE}, allowed)
-            elif path == "/names":
-                if self._trusted():
-                    address = self.server.server_address
-                    assert isinstance(address, tuple)  # (host, port): this server is always TCP
-                    self._send_json(200, {"id": names.INSTANCE, "names": names.candidates(), "port": address[1]})
-                else:
-                    self._send_json(401, {})
-            elif path == "/history":
-                # The last minutes for the small charts, sent once when the page starts.
-                if self._trusted():
-                    self._send_json(200, hub.history.read())
-                else:
-                    self._send_json(401, {})
-            elif path == "/events":
-                if self._trusted():
-                    self._stream_events()
-                else:
-                    self.send_error(401)
-            elif path == "/auth":
-                trusted = self._trusted()
-                if not trusted and pairing is not None:
-                    pairing.note_waiting(self.client_address[0], self.headers.get("User-Agent") or "")
-                self._send_json(200, {"paired": trusted, "pairing": pairing is not None})
-            elif path == "/panel/state":
-                if panel is None or not self._panel():
-                    self._send_json(403, {})
-                else:
-                    self._send_json(200, panel.state(clients.list()))
-            elif path == "/panel/events":
-                if panel is None or not self._panel(query):
-                    self.send_error(403)
-                else:
-                    self._stream_alive()
-            elif path.startswith("/art/"):
-                self._serve_art(path[len("/art/"):])
-            elif path == "/photos" and photos is not None:
-                # The Photos screen's list (ids only, never the PC's paths), paired devices only.
-                if self._trusted():
-                    self._send_json(200, photos.listing())
-                else:
-                    self._send_json(401, {})
-            elif path.startswith("/photo/") and photos is not None:
-                self._serve_photo(path[len("/photo/"):])
-            elif path == "/info":
-                # "Connect a phone" details for the settings screen, only on this PC. Not the
-                # pairing code: a phone on USB is "this PC" too (the PC window shows the code).
-                if not self._local():
-                    self._send_json(403, {})
-                else:
-                    self._send_json(200, dict(info or {}))
-            else:
+            elif route is None:
                 self._serve_static("index.html" if path == "/" else path.lstrip("/"))
+            elif not self._refused(route, query):
+                getattr(self, route.handler)(rest)
 
         def do_POST(self) -> None:
-            path = self.path.split("?", 1)[0]
+            route, _ = self._find(POST_ROUTES, self.path.split("?", 1)[0])
             try:
                 data = self._read_json()
             except ValueError:
@@ -217,40 +247,88 @@ def make_handler(hub: Hub, config: Optional[ConfigStore], pairing: Optional[Pair
                 return
             if self._cross_site():
                 self.send_error(403)
-            elif path == "/pair" and pairing is not None:
-                self._pair(data)
-            elif path == "/names/works" and isinstance(data, dict):
-                if not self._trusted():
-                    self.send_error(401)
-                    return
-                if panel is not None and data.get("name") in names.candidates():
-                    panel.name_works(data["name"])
-                self._send_json(200, {})
-            elif path == "/handoff":
-                # Moving to another address of this PC: a one-time code carries the pairing over.
-                digest = None if pairing is None else pairing.paired_hash(self.headers.get("Cookie"))
-                if not self._trusted():
-                    self.send_error(401)
-                    return
-                self._send_json(200, {"code": pairing.handoff(digest) if digest and pairing else None})
-            elif path == "/panel/action" and panel is not None:
-                if not self._panel() or not isinstance(data, dict):
-                    self.send_error(403)
-                    return
-                self._send_json(200, panel.act(str(data.get("action", "")), data))
-            elif path == "/media" and media is not None:
-                # The Music screen's buttons act on the PC, so only paired devices may press them.
-                if not self._trusted() or not isinstance(data, dict):
-                    self.send_error(401)
-                    return
-                self._send_json(200, {"ok": media.control(str(data.get("action", "")))})
-            elif path == "/config" and config is not None:
-                if not self._trusted():
-                    self.send_error(401)
-                    return
-                self._send_json(200, config.update(data))
-            else:
+            elif route is None:
                 self.send_error(404)
+            elif route.not_object and not isinstance(data, dict):
+                self.send_error(route.not_object)
+            elif not self._refused(route):
+                getattr(self, route.handler)(data)
+
+        # ---- GET: each gets the rest of the path ("" for the exact ones) -------------
+
+        def _whoami(self, _: str) -> None:
+            # The page on the phone tries the PC's names; this says "yes, it's this agent".
+            # No data at all, and readable from the page's other address (CORS): only a
+            # page on this same port (SpareScreen's own), so other websites can't use the
+            # id to notice SpareScreen or follow the browser around.
+            origin = self.headers.get("Origin") or ""
+            headers = [("Vary", "Origin")]
+            if origin and urlparse(origin).port == self._port():
+                headers.insert(0, ("Access-Control-Allow-Origin", origin))
+            self._send_json(200, {"id": names.INSTANCE}, headers)
+
+        def _port(self) -> int:
+            address = self.server.server_address
+            assert isinstance(address, tuple)  # (host, port): this server is always TCP
+            return int(address[1])
+
+        def _auth(self, _: str) -> None:
+            trusted = self._trusted()
+            if not trusted and pairing is not None:
+                pairing.note_waiting(self.client_address[0], self.headers.get("User-Agent") or "")
+            self._send_json(200, {"paired": trusted, "pairing": pairing is not None})
+
+        def _names(self, _: str) -> None:
+            self._send_json(200, {"id": names.INSTANCE, "names": names.candidates(), "port": self._port()})
+
+        def _history(self, _: str) -> None:
+            # The last minutes for the small charts, sent once when the page starts.
+            self._send_json(200, hub.history.read())
+
+        def _art(self, key: str) -> None:
+            # Covers and icons reveal what you're playing, so they need pairing like the data.
+            self._send_image(images.get(key))
+
+        def _photos(self, _: str) -> None:
+            # The Photos screen's list: ids only, never the PC's paths.
+            self._send_json(200, photos.listing())
+
+        def _photo(self, photo_id: str) -> None:
+            self._send_image(photos.image(photo_id))
+
+        def _info(self, _: str) -> None:
+            # "Connect a phone" details for the settings screen. Not the pairing code: a phone
+            # on USB is "this PC" too (the PC window shows the code).
+            self._send_json(200, dict(info or {}))
+
+        def _panel_state(self, _: str) -> None:
+            assert panel is not None  # _panel() refuses without one
+            clients.seen()
+            self._send_json(200, panel.state(clients.list()))
+
+        # ---- POST: each gets the JSON that was sent ----------------------------------
+
+        def _name_works(self, data: Json) -> None:
+            if panel is not None and data.get("name") in names.candidates():
+                panel.name_works(data["name"])
+            self._send_json(200, {})
+
+        def _handoff(self, _: Any) -> None:
+            # Moving to another address of this PC: a one-time code carries the pairing over.
+            digest = None if pairing is None else pairing.paired_hash(self.headers.get("Cookie"))
+            self._send_json(200, {"code": pairing.handoff(digest) if digest and pairing else None})
+
+        def _media(self, data: Json) -> None:
+            # The Music screen's buttons act on the PC, so only paired devices may press them.
+            self._send_json(200, {"ok": media.control(str(data.get("action", "")))})
+
+        def _config(self, data: Any) -> None:
+            assert config is not None  # the route needs it
+            self._send_json(200, config.update(data))
+
+        def _panel_action(self, data: Json) -> None:
+            assert panel is not None  # the route needs it
+            self._send_json(200, panel.act(str(data.get("action", "")), data))
 
         def _pair(self, data: Any) -> None:
             assert pairing is not None  # only called with pairing on
@@ -275,31 +353,18 @@ def make_handler(hub: Hub, config: Optional[ConfigStore], pairing: Optional[Pair
             self.send_header("Content-Length", "0")
             self.end_headers()
 
-        def _serve_art(self, key: str) -> None:
-            # Covers and icons reveal what you're playing, so they need pairing like the data.
-            item = images.get(key) if self._trusted() else None
-            if not item:
-                self.send_error(404 if self._trusted() else 401)
-                return
-            data, ctype = item
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "private, max-age=86400")  # the URL changes with the image
-            self.end_headers()
-            self.wfile.write(data)
+        # ---- answers -------------------------------------------------------------------
 
-        def _serve_photo(self, photo_id: str) -> None:
-            # Your photos: paired devices only, like the data.
-            item = photos.image(photo_id) if self._trusted() else None
+        def _send_image(self, item: Optional[tuple[bytes, str]]) -> None:
+            """(bytes, content type), kept a day by the browser: its URL changes when it does."""
             if not item:
-                self.send_error(404 if self._trusted() else 401)
+                self.send_error(404)
                 return
             data, ctype = item
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "private, max-age=86400")  # the id changes with the file
+            self.send_header("Cache-Control", "private, max-age=86400")
             self.end_headers()
             self.wfile.write(data)
 
@@ -330,7 +395,7 @@ def make_handler(hub: Hub, config: Optional[ConfigStore], pairing: Optional[Pair
                 ctype += "; charset=utf-8"
             self._send_body(body, ctype)
 
-        def _stream_alive(self) -> None:
+        def _stream_alive(self, _: str) -> None:
             """An open stream that only says "still here": the PC window closes itself when
             it drops, so quitting SpareScreen from the tray also closes the window."""
             self.send_response(200)
@@ -345,7 +410,7 @@ def make_handler(hub: Hub, config: Optional[ConfigStore], pairing: Optional[Pair
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
 
-        def _stream_events(self) -> None:
+        def _stream_events(self, _: str) -> None:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
@@ -397,7 +462,7 @@ def serve(host: str, port: int, sources: list[Source], interval: float, config: 
     media = next((s for s in sources if s.name == "media" and callable(getattr(s, "control", None))), None)
     photos = next((s for s in sources if s.name == "photos"), None)
     server = ThreadingHTTPServer((host, port), make_handler(hub, config, pairing, info, clients, panel, media, photos))
-    start_sampler(hub, sources, interval)  # only once the port is ours (a busy port fails above)
+    Sampler(hub, sources, interval, clients).start()  # only once the port is ours (a busy port fails above)
     names.warm_up()
     server.daemon_threads = True
     return server

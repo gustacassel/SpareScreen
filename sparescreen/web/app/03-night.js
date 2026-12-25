@@ -15,26 +15,38 @@
   }
   setInterval(shiftContent, 60000);
 
+  // "23-7": from 23:00 to 6:59; the same hour twice is the whole day (as in screen.py).
   function isNightTime(now) {
-    var parts = (cfg.night_hours || "23-7").split("-");
-    var start = Number(parts[0]), end = Number(parts[1]), h = now.getHours();
-    return start > end ? (h >= start || h < end) : (h >= start && h < end);
+    var hours = nightHours();
+    var start = hours[0], end = hours[1], h = now.getHours();
+    return start < end ? (h >= start && h < end) : (h >= start || h < end);
   }
 
-  function moveNightClock() {
-    var t = $("night-time");
-    t.style.left = Math.round(5 + Math.random() * 50) + "%";
-    t.style.top = Math.round(10 + Math.random() * 50) + "%";
+  function nightHours() {
+    var parts = (cfg.night_hours || "23-7").split("-");
+    return [Number(parts[0]), Number(parts[1])];
   }
+
+  // Anywhere it fits whole: how much room there is depends on the screen and the format.
+  function moveNightClock() {
+    var t = $("night-time"), box = $("night-clock");
+    t.style.left = Math.round(Math.random() * Math.max(0, box.offsetWidth - t.offsetWidth)) + "px";
+    t.style.top = Math.round(Math.random() * Math.max(0, box.offsetHeight - t.offsetHeight)) + "px";
+  }
+
+  function nightClockOn() { return nightOn && cfg.night_mode === "clock"; }
 
   function updateNight(now) {
-    var wasOn = nightOn;
-    nightOn = cfg.night_mode !== "off" && isNightTime(now) && Date.now() > nightWakeUntil;
-    $("night-dim").className = "night-dim" + (nightOn && cfg.night_mode === "dim" ? " on" : "");
-    var clock = nightOn && cfg.night_mode === "clock";
-    $("night-clock").className = "night-clock" + (clock ? " on" : "");
+    var clockWas = nightClockOn();
+    nightOn = (cfg.night_mode === "dim" || cfg.night_mode === "clock") && isNightTime(now) &&
+              Date.now() > nightWakeUntil;
+    setClass($("night-dim"), "night-dim" + (nightOn && cfg.night_mode === "dim" ? " on" : ""));
+    var clock = nightClockOn();
+    setClass($("night-clock"), "night-clock" + (clock ? " on" : ""));
     if (clock) {
-      $("night-time").textContent = pad(now.getHours()) + ":" + pad(now.getMinutes());
-      if (!wasOn || now.getSeconds() === 0) moveNightClock();
+      setClock($("night-time"), now);
+      if (!clockWas || now.getSeconds() === 0) moveNightClock();
+    } else if (clockWas) {
+      drawScreen();  // not kept up to date while the clock covered it
     }
   }

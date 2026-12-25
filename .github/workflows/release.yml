@@ -14,6 +14,32 @@ on:
 permissions:
   contents: write
 
+env:
+  # Every package that ends up in the executables, or runs while building them, at an exact
+  # version: a bad release of one of them can't slip into ours. Kept here and not in a file so
+  # that building an older tag by hand works too. To update: raise them and build once.
+  BUILD_CONSTRAINTS: |
+    altgraph==0.17.5
+    colorama==0.4.6
+    macholib==1.16.4
+    packaging==26.4
+    pefile==2024.8.26
+    pillow==13.0.0
+    psutil==7.2.2
+    pyinstaller==6.22.3
+    pyinstaller-hooks-contrib==2026.11
+    pystray==0.19.5
+    pywin32-ctypes==0.2.3
+    qrcode==8.2
+    setuptools==84.2.1
+    six==1.17.0
+    typing_extensions==4.16.0
+    winrt-runtime==4.2.1
+    winrt-Windows.Foundation==4!10.0.28000.2957
+    winrt-Windows.Foundation.Collections==4!10.0.28000.2957
+    winrt-Windows.Media.Control==4!10.0.28000.2957
+    winrt-Windows.Storage.Streams==4!10.0.28000.2957
+
 jobs:
   build:
     name: ${{ matrix.asset }}
@@ -37,16 +63,21 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           ref: ${{ env.TAG }}
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
         if: runner.os != 'Linux'
         with:
           python-version: "3.12"
+      - name: Pin the packages
+        run: printf '%s' "$BUILD_CONSTRAINTS" > constraints.txt
       - name: Install
         if: runner.os != 'Linux'
-        run: python -m pip install . pyinstaller pillow
+        # setuptools first and no build isolation: isolated, pip would fetch the newest one.
+        run: |
+          python -m pip install -c constraints.txt setuptools
+          python -m pip install --no-build-isolation -c constraints.txt . pyinstaller pillow
       - name: Build
         if: runner.os != 'Linux'
         run: |
@@ -62,7 +93,8 @@ jobs:
         # built on the runner's own Ubuntu it needed 24.04.
         run: |
           docker run --rm -v "$PWD:/src" -w /src python:3.12-bullseye bash -c \
-            "pip install -q . pyinstaller pillow && pyinstaller --noconfirm --onefile --name sparescreen \
+            "pip install -q -c constraints.txt setuptools && \
+             pip install -q --no-build-isolation -c constraints.txt . pyinstaller pillow && pyinstaller --noconfirm --onefile --name sparescreen \
              --paths . --add-data sparescreen/web:sparescreen/web packaging/entry.py"
       - name: Smoke test
         run: |

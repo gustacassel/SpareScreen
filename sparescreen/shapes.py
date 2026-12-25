@@ -12,7 +12,7 @@ Json = Dict[str, Any]  # a JSON-like dict: what the sources send to the page
 
 
 class Source(Protocol):
-    """Anything the sampler reads once a second (see server.start_sampler)."""
+    """Anything the sampler reads once a second (see sampler.py)."""
 
     name: str
 

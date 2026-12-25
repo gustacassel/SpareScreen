@@ -166,7 +166,7 @@ class MacTempTest(unittest.TestCase):
                 mock.patch.object(sensors.shutil, "which", _which()):
             s = sensors.Sensors()
         self.assertIsNone(s.lhm)
-        s.nvidia = mock.Mock(read=mock.Mock(return_value=None))
+        s.nvidia = mock.Mock(read=mock.Mock(return_value=[]))
         s.mac_temp = mock.Mock(read=mock.Mock(return_value=58.5))
         with mock.patch.object(sensors.sys, "platform", "darwin"):
             data = s.read()

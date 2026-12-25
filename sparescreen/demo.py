@@ -37,6 +37,18 @@ class DemoSystem:
         cpu = round(sum(cores) / len(cores), 1)
         gpu = round(_wave(95, 30, 90) + _wave(11, -4, 4), 1)
         ram_used = _wave(60, 14, 19) * GB
+        card = {
+            "name": "RTX 4070",
+            "percent": gpu,
+            "temp": round(40 + gpu * 0.3, 1),
+            "temp_limit": 88,
+            "mem_used": _wave(40, 5, 9) * GB,
+            "mem_total": 12 * GB,
+            "power": round(25 + gpu * 1.6, 1),
+            "fan": round(max(0, gpu - 40) * 0.9, 1),
+            "clock": round(1200 + gpu * 14),
+            "mem_clock": 10501,
+        }
         return {
             "cpu": {
                 "name": "Ryzen 7 7700X",
@@ -48,18 +60,8 @@ class DemoSystem:
                 "clock_max": 5400,
                 "temp_limit": 95,
             },
-            "gpu": {
-                "name": "RTX 4070",
-                "percent": gpu,
-                "temp": round(40 + gpu * 0.3, 1),
-                "temp_limit": 88,
-                "mem_used": _wave(40, 5, 9) * GB,
-                "mem_total": 12 * GB,
-                "power": round(25 + gpu * 1.6, 1),
-                "fan": round(max(0, gpu - 40) * 0.9, 1),
-                "clock": round(1200 + gpu * 14),
-                "mem_clock": 10501,
-            },
+            "gpu": card,
+            "gpus": [card],
             "ram": {
                 "name": "32 GB DDR5-6000",
                 "percent": round(100 * ram_used / (32 * GB), 1),

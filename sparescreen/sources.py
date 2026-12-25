@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Optional
 import psutil
 
 from .hwinfo import cpu_name, ram_name
+from .network import NetRates
 from .sensors import Sensors, cpu_limit
 from .shapes import Json, Source
 
@@ -27,7 +28,7 @@ class SystemSource:
         self.sensors = Sensors()
         self.cpu_name = cpu_name()
         self.ram_name = ram_name(psutil.virtual_memory().total)
-        self._net = (time.time(), psutil.net_io_counters())
+        self._net = NetRates()
         self._disks_at: float = 0
         self._disks: list[Json] = []
 
@@ -48,7 +49,8 @@ class SystemSource:
                 # Where it starts to throttle: from the CPU when it says, else by family.
                 "temp_limit": sensors["cpu_temp_limit"] or cpu_limit(self.cpu_name),
             },
-            "gpu": sensors["gpu"],
+            "gpu": sensors["gpu"],    # the main card, or None
+            "gpus": sensors["gpus"],  # every card, the main one first
             "ram": {
                 "name": self.ram_name,
                 "percent": mem.percent,
@@ -61,20 +63,10 @@ class SystemSource:
             },
             "fans": sensors["fans"],
             "drives": sensors["drives"],
-            "net": self._net_rates(),
+            "net": self._net.read(),
             "disks": self._partitions(),
             "uptime": time.time() - psutil.boot_time(),
             "sensors_hint": sensors.get("hint"),  # what to do when sensors are missing, or None
-        }
-
-    def _net_rates(self) -> dict[str, float]:
-        now, counters = time.time(), psutil.net_io_counters()
-        then, before = self._net
-        self._net = (now, counters)
-        elapsed = max(now - then, 1e-6)
-        return {
-            "down": (counters.bytes_recv - before.bytes_recv) / elapsed,
-            "up": (counters.bytes_sent - before.bytes_sent) / elapsed,
         }
 
     def _partitions(self) -> list[Json]:

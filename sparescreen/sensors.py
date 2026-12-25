@@ -23,15 +23,18 @@ import subprocess
 import sys
 import time
 import urllib.request
-from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, Optional, TypeVar
 
 import psutil
 
+from .faults import Faults, describe, trace
 from .hwinfo import short_gpu_name
 from .shapes import Json
 
 if TYPE_CHECKING:
     from psutil._ntuples import shwtemp
+
+T = TypeVar("T")
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _NUMBER = re.compile(r"-?\d+(?:[.,]\d+)?")
@@ -61,48 +64,71 @@ def _first(values: Mapping[str, Optional[float]], names: Iterable[str]) -> Optio
 class NvidiaGpu:
     QUERY = "name,utilization.gpu,temperature.gpu,memory.used,memory.total,power.draw,fan.speed,clocks.gr,clocks.mem"
     LIMIT_EVERY = 60  # seconds; the limit doesn't change, no need to ask every reading
+    RETRY_AFTER = 30  # it failed or hung (driver trouble): don't spawn it again every reading
 
     def __init__(self) -> None:
         self.exe = shutil.which("nvidia-smi")
-        self._limit: Optional[int] = None
-        self._limit_at: float = 0
+        self._limits: list[Optional[int]] = []  # one per card, in nvidia-smi's order
+        self._limits_at: float = 0
+        self._down_until: float = 0
+        self._faults = Faults()
 
-    def temp_limit(self, temp: float) -> Optional[int]:
-        """Where the card starts to slow down to cool itself (°C), from the card. Newer
+    def _run(self, *args: str) -> str:
+        """nvidia-smi's output. Raises OSError or SubprocessError when it fails or hangs."""
+        assert self.exe is not None  # read() only gets here when nvidia-smi was found
+        result = subprocess.run([self.exe, *args], capture_output=True, text=True, errors="replace",
+                                timeout=5, creationflags=_NO_WINDOW)
+        if result.returncode != 0:
+            raise OSError((result.stderr or result.stdout or "").strip() or f"exit code {result.returncode}")
+        return result.stdout
+
+    def temp_limits(self, temps: list[Optional[float]]) -> list[Optional[int]]:
+        """Where each card starts to slow down to cool itself (°C), from the card. Newer
         drivers report "T.Limit", the degrees left until then; older ones the slowdown temp."""
-        if time.time() - self._limit_at < self.LIMIT_EVERY:
-            return self._limit
-        self._limit_at = time.time()
-        assert self.exe is not None  # read() only asks when nvidia-smi was found
-        try:
-            result = subprocess.run([self.exe, "-q", "-d", "TEMPERATURE"], capture_output=True, text=True,
-                                    timeout=5, creationflags=_NO_WINDOW)
-            self._limit = parse_nvidia_limit(result.stdout, temp)
-        except (OSError, subprocess.SubprocessError):
-            self._limit = None
-        return self._limit
+        if time.time() - self._limits_at >= self.LIMIT_EVERY or len(self._limits) != len(temps):
+            self._limits_at = time.time()
+            try:
+                output = self._run("-q", "-d", "TEMPERATURE")
+            except (OSError, subprocess.SubprocessError):
+                output = ""  # the rest of the reading is still good
+            self._limits = parse_nvidia_limits(output, temps)
+        return self._limits
 
-    def read(self) -> Optional[Json]:
-        if not self.exe:
+    def read(self) -> list[Json]:
+        """Every NVIDIA card, in nvidia-smi's order. Empty when there are none or it doesn't answer."""
+        if not self.exe or time.time() < self._down_until:
+            return []
+        try:
+            output = self._run(f"--query-gpu={self.QUERY}", "--format=csv,noheader,nounits")
+        except (OSError, subprocess.SubprocessError) as exc:
+            self._down_until = time.time() + self.RETRY_AFTER
+            self._faults.failed("nvidia-smi", describe(exc))
+            return []
+        self._faults.ok("nvidia-smi")
+        # One line per card. An odd one (a card that fell off the bus) keeps its place, so
+        # the limits below still go to the right cards.
+        cards = [self._card(line) for line in output.splitlines() if line.strip()]
+        if not any(cards):
+            return []
+        limits = self.temp_limits([card["temp"] if card else None for card in cards])
+        for card, limit in zip(cards, limits):
+            if card and card["temp"] is not None:
+                card["temp_limit"] = limit
+        return [card for card in cards if card]
+
+    @staticmethod
+    def _card(line: str) -> Optional[Json]:
+        fields = [field.strip() for field in line.split(",")]
+        if len(fields) != 9:  # an error message instead of a card
             return None
-        result = subprocess.run(
-            [self.exe, f"--query-gpu={self.QUERY}", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=5, creationflags=_NO_WINDOW,
-        )
-        if result.returncode != 0 or not result.stdout.strip():
-            return None
-        # First card only, for now.
-        fields = [p.strip() for p in result.stdout.splitlines()[0].split(",")]
-        name, util, raw_temp, raw_used, raw_total, power, fan, clock, mem_clock = fields
-        used, total = _number(raw_used), _number(raw_total)
-        temp = _number(raw_temp)
+        name, util, temp, used, total, power, fan, clock, mem_clock = fields
         return {
             "name": short_gpu_name(name),
             "percent": _number(util),
-            "temp": temp,
-            "temp_limit": self.temp_limit(temp) if temp is not None else None,
-            "mem_used": used * MIB if used is not None else None,
-            "mem_total": total * MIB if total is not None else None,
+            "temp": _number(temp),
+            "temp_limit": None,
+            "mem_used": _with_unit(used + " MB", _SIZE_UNITS),
+            "mem_total": _with_unit(total + " MB", _SIZE_UNITS),
             "power": _number(power),
             "fan": _number(fan),
             "clock": _number(clock),
@@ -137,21 +163,24 @@ class LibreHardwareMonitor:
             return None
         self.hint = None
 
-        result: Json = {"cpu": None, "gpu": None, "fans": [], "drives": []}
-        gpus: list[Json] = []
+        # "gpus": every card; "other_gpus": the ones nvidia-smi doesn't cover.
+        result: Json = {"cpu": None, "gpus": [], "other_gpus": [], "fans": [], "drives": []}
+        gpus: list[tuple[Json, bool]] = []  # (card, is it NVIDIA)
         for hardware in self._hardware(tree):
             kind = (hardware.get("ImageURL") or "").lower()
-            is_gpu = (hardware.get("HardwareId") or "").startswith("/gpu")
+            hardware_id = hardware.get("HardwareId") or ""
+            is_gpu = hardware_id.startswith("/gpu")
             if "cpu" in kind and result["cpu"] is None:
                 result["cpu"] = self._cpu(hardware)
             elif "hdd" in kind:
                 result["drives"].append(self._drive(hardware))
             elif is_gpu:
-                gpus.append(self._gpu(hardware))
+                gpus.append((self._gpu(hardware), hardware_id.startswith("/gpu-nvidia")))
             result["fans"] += self._fans(hardware, gpu=is_gpu)
-        if gpus:
-            # Prefer a dedicated card (the one with the most memory) over integrated graphics.
-            result["gpu"] = max(gpus, key=lambda g: (not g["integrated"], g["mem_total"] or 0))
+        # The main card first: dedicated ones (most memory first), then integrated graphics.
+        gpus.sort(key=lambda g: (g[0]["integrated"], -(g[0]["mem_total"] or 0)))
+        result["gpus"] = [gpu for gpu, _ in gpus]
+        result["other_gpus"] = [gpu for gpu, nvidia in gpus if not nvidia]
         return result
 
     @classmethod
@@ -270,8 +299,9 @@ def _current_dpm_clock(path: str) -> Optional[float]:
     return None
 
 
-def linux_amd_gpu(drm: str = "/sys/class/drm") -> Optional[Json]:
-    """AMD GPU on Linux via the amdgpu driver's sysfs files (no root needed)."""
+def linux_amd_gpus(drm: str = "/sys/class/drm") -> list[Json]:
+    """AMD GPUs on Linux via the amdgpu driver's sysfs files (no root needed)."""
+    gpus: list[Json] = []
     for card in sorted(glob.glob(os.path.join(drm, "card[0-9]*"))):
         dev = os.path.join(card, "device")
         busy = _read_file(os.path.join(dev, "gpu_busy_percent"))
@@ -283,7 +313,7 @@ def linux_amd_gpu(drm: str = "/sys/class/drm") -> Optional[Json]:
                 name = f.read().strip()
         except OSError:
             name = "AMD GPU"
-        return {
+        gpus.append({
             "name": short_gpu_name(name),
             "percent": busy,
             "temp": _read_file(os.path.join(hwmon, "temp1_input"), 1000),
@@ -295,8 +325,8 @@ def linux_amd_gpu(drm: str = "/sys/class/drm") -> Optional[Json]:
             "fan_rpm": _read_file(os.path.join(hwmon, "fan1_input")),
             "clock": _current_dpm_clock(os.path.join(dev, "pp_dpm_sclk")),
             "mem_clock": _current_dpm_clock(os.path.join(dev, "pp_dpm_mclk")),
-        }
-    return None
+        })
+    return gpus
 
 
 def linux_cpu_sensor() -> Optional[shwtemp]:
@@ -334,6 +364,7 @@ def linux_fans() -> list[Json]:
             if fan.current:
                 fans.append({"name": fan.label or f"{chip} {i + 1}", "rpm": fan.current, "percent": None, "gpu": False})
     return fans
+
 
 class MacCpuTemp:
     """CPU temperature on macOS from the first optional tool that answers.
@@ -398,6 +429,14 @@ def parse_nvidia_limit(text: Optional[str], temp: Optional[float]) -> Optional[i
     return None
 
 
+def parse_nvidia_limits(text: Optional[str], temps: list[Optional[float]]) -> list[Optional[int]]:
+    """parse_nvidia_limit for each card: the output has one "GPU 00000000:01:00.0" block per card."""
+    blocks = re.split(r"^GPU [0-9A-Fa-f]+:.*$", text or "", flags=re.MULTILINE)[1:]
+    if len(blocks) != len(temps):  # can't tell which is whose (or a single card without the title)
+        blocks = [text or ""] if len(temps) == 1 else [""] * len(temps)
+    return [parse_nvidia_limit(block, temp) for block, temp in zip(blocks, temps)]
+
+
 # Where CPUs without a limit sensor throttle (AMD reports none). Checked in order; °C.
 CPU_LIMITS = (
     (r"Ryzen \d+ 7\d{3}X3D", 89),
@@ -434,36 +473,51 @@ class Sensors:
         self.nvidia = NvidiaGpu()
         self.lhm = LibreHardwareMonitor(lhm_url()) if sys.platform == "win32" else None
         self.mac_temp = MacCpuTemp() if sys.platform == "darwin" else None
+        self.faults = Faults()
         self._at: float = 0
         self._cache: Json = {"cpu_temp": None, "cpu_power": None, "cpu_clock": None, "cpu_clock_max": None,
-                       "cpu_temp_limit": None, "gpu": None, "fans": [], "drives": [], "hint": None}
+                             "cpu_temp_limit": None, "gpu": None, "gpus": [], "fans": [], "drives": [], "hint": None}
+
+    def _try(self, name: str, read: Callable[[], T]) -> Optional[T]:
+        """One tool or driver that breaks must not take the other readings with it."""
+        try:
+            value = read()
+        except Exception as exc:
+            self.faults.failed(name, describe(exc), trace(exc))
+            return None
+        self.faults.ok(name)
+        return value
 
     def read(self) -> Json:
         if time.time() - self._at < self.refresh:
             return self._cache
         self._at = time.time()
-        cpu: Json
-        fans: list[Json]
-        drives: list[Json]
-        gpu: Optional[Json]
-        cpu, fans, drives, gpu = {}, [], [], None
+        cpu: Json = {}
+        fans: list[Json] = []
+        drives: list[Json] = []
+        gpus: list[Json] = []        # cards from the system's own source
+        other_gpus: list[Json] = []  # the same, minus the ones nvidia-smi covers
         hint = None
         if self.lhm:
-            lhm = self.lhm.read()
+            lhm = self._try("LibreHardwareMonitor", self.lhm.read)
             if lhm is None:  # CPU temperature, clocks and fans need it on Windows
                 hint = self.lhm.hint or "open LibreHardwareMonitor"
             lhm = lhm or {}
-            cpu, fans, drives, gpu = lhm.get("cpu") or {}, lhm.get("fans", []), lhm.get("drives", []), lhm.get("gpu")
+            cpu, fans, drives = lhm.get("cpu") or {}, lhm.get("fans", []), lhm.get("drives", [])
+            gpus, other_gpus = lhm.get("gpus", []), lhm.get("other_gpus", [])
         elif sys.platform.startswith("linux"):
-            freq = psutil.cpu_freq()
-            cpu = {"temp": linux_cpu_temp(), "limit": linux_cpu_limit(), "clock": freq.current if freq else None}
-            fans = linux_fans()
-            gpu = linux_amd_gpu()
+            freq = self._try("CPU clock", psutil.cpu_freq)
+            cpu = {"temp": self._try("CPU temperature", linux_cpu_temp),
+                   "limit": self._try("CPU temperature", linux_cpu_limit), "clock": freq.current if freq else None}
+            fans = self._try("fans", linux_fans) or []
+            gpus = other_gpus = self._try("amdgpu", linux_amd_gpus) or []
         elif self.mac_temp:
-            cpu = {"temp": self.mac_temp.read()}
+            cpu = {"temp": self._try("CPU temperature", self.mac_temp.read)}
 
         # nvidia-smi is the most reliable source for NVIDIA cards, so it wins when present.
-        gpu = self.nvidia.read() or gpu
+        nvidia = self._try("nvidia-smi", self.nvidia.read)
+        gpus = nvidia + other_gpus if nvidia else gpus
+        gpu = gpus[0] if gpus else None  # the main card
         if gpu and not any(f["gpu"] for f in fans) and (gpu.get("fan") is not None or gpu.get("fan_rpm")):
             fans.append({"name": "GPU", "rpm": gpu.get("fan_rpm"), "percent": gpu.get("fan"), "gpu": True})
         self._cache = {
@@ -473,6 +527,7 @@ class Sensors:
             "cpu_clock_max": cpu.get("clock_max"),
             "cpu_temp_limit": cpu.get("limit"),
             "gpu": gpu,
+            "gpus": gpus,
             "fans": fans,
             "drives": drives,
             "hint": hint,

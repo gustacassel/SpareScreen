@@ -21,14 +21,13 @@
     var since = lastData || pageStart;
     var wasOn = offlineOn;
     offlineOn = !pairingOpen && (pcAsleep || Date.now() - since > OFFLINE_AFTER);
-    $("offline").className = "offline" + (offlineOn ? " on" : "") + (offlineOn && pcAsleep ? " asleep" : "");
+    setClass($("offline"), "offline" + (offlineOn ? " on" : "") + (offlineOn && pcAsleep ? " asleep" : ""));
     if (!offlineOn) return;
-    $("offline-time").textContent = pad(now.getHours()) + ":" + pad(now.getMinutes());
-    var last = new Date(lastData);
-    var at = pad(last.getHours()) + ":" + pad(last.getMinutes());
-    $("offline-status").textContent = pcAsleep ? "The PC is asleep" : "Disconnected from the PC";
-    if (pcAsleep) $("offline-detail").textContent = "Since " + at + " · the dashboard comes back when it wakes up";
-    else $("offline-detail").textContent = lastData ? "No data since " + at + " · trying again..." : "Waiting for the PC...";
+    setClock($("offline-time"), now);
+    var at = clockTime(lastData / 1000);
+    setText($("offline-status"), pcAsleep ? "The PC is asleep" : "Disconnected from the PC");
+    setText($("offline-detail"), pcAsleep ? "Since " + at + " · the dashboard comes back when it wakes up"
+      : lastData ? "No data since " + at + " · trying again..." : "Waiting for the PC...");
     if (!wasOn || now.getSeconds() === 0) moveOfflineBox();
   }
 

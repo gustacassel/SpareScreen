@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from typing import TYPE_CHECKING, Any, cast
 
@@ -230,6 +231,7 @@ class ActivitySource:
         self.running: list[dict[str, str]] = []  # programs the PC window can mark as games: [{"exe", "name"}]
         self._at: float = 0
         self._cache: Json = {"game": None, "focus": None, "top": []}
+        self._lock = threading.Lock()  # the FPS source reads this one too, from its own thread
 
     def refresh_soon(self) -> None:
         self._at = 0
@@ -240,6 +242,10 @@ class ActivitySource:
         return self.games.exe
 
     def read(self) -> Json:
+        with self._lock:
+            return self._read()
+
+    def _read(self) -> Json:
         if time.time() - self._at < self.refresh:
             return self._cache
         self._at = time.time()

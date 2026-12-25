@@ -88,6 +88,13 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(json.loads(resp.read())["theme"], "neon")
         self.assertEqual(self.config.read()["theme"], "neon")
 
+    def test_empty_post_config_gets_the_settings_screen(self):
+        req = urllib.request.Request(self.base + "/config", data=b"{}", method="POST")
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            schema = {s["key"]: s for s in json.loads(resp.read())["schema"]}
+        self.assertEqual(schema["clock"]["options"], [["24h", "24 h"], ["12h", "12 h"]])
+        self.assertEqual(schema["night_hours"]["kind"], "hours")
+
     def test_post_rejects_bad_json(self):
         req = urllib.request.Request(self.base + "/config", data=b"{oops", method="POST")
         with self.assertRaises(urllib.error.HTTPError) as ctx:

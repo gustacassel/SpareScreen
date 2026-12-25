@@ -2,27 +2,49 @@
 // agent (server.app_js), inside one function, so they share their variables like a single
 // file. Deliberately simple JS (no modules or recent syntax) so it runs on old phone browsers.
 //
-// Preferences (theme, screens, auto-switch, alerts, sound) are saved on the PC
+// Preferences (theme, screens, auto-switch, alerts, sound...) are saved on the PC
 // and arrive with the data; the gear in the top corner opens the screen to change them.
+// What can be set, with its texts, is defined in the agent (config.py).
 //
 // URL parameters (for testing): ?screen=hardware|ai|pc pins a screen; ?theme=neon forces a theme.
 // Gestures: tap = next screen; long press = next theme.
 
   var RING_LENGTH = 2 * Math.PI * 52;
-  var THEMES = ["graphite", "oled", "terracotta", "neon", "terminal", "light"];
-  var THEME_INFO = {  // name and colors of the sample dot (card background, accent)
-    graphite: ["Graphite", "#151a20", "#4fa3ff"],
-    oled: ["OLED", "#000000", "#4fa3ff"],
-    terracotta: ["Terracotta", "#27211b", "#d97757"],
-    neon: ["Neon", "#190a3a", "#00f5d4"],
-    terminal: ["Terminal", "#04110a", "#39ff7a"],
-    light: ["Light", "#ffffff", "#2f80ed"]
-  };
-  var SCREEN_NAMES = { hardware: "Hardware", ai: "AI", pc: "PC", music: "Music", photos: "Photos" };
-  var ROTATE_OPTIONS = [[0, "Off"], [10, "10 s"], [20, "20 s"], [30, "30 s"], [60, "1 min"]];
 
   function $(id) { return document.getElementById(id); }
   function q(root, sel) { return root.querySelector(sel); }
+
+  function known(value) { return value !== null && value !== undefined; }
+
+  // The page is drawn again every second, but most values are the same as before: these
+  // write to the page only when something changed, so an old phone doesn't lay it out again.
+  function setText(node, text) {
+    text = known(text) ? "" + text : "";
+    if (node.textContent !== text) node.textContent = text;
+  }
+
+  function setClass(node, name) { if (node.className !== name) node.className = name; }
+
+  // Compared with the last value written, as the browser may read it back in another form.
+  function setStyle(node, name, value) {
+    var written = node.written || (node.written = {});
+    if (written[name] === value) return;
+    written[name] = value;
+    node.style[name] = value;
+  }
+
+  // For blocks built from scratch: puts the new ones in place of the old, except where
+  // they came out the same (which also lets their animations run on).
+  function setChildren(box, nodes) {
+    while (box.children.length > nodes.length) box.removeChild(box.lastChild);
+    for (var i = 0; i < nodes.length; i++) {
+      var html = nodes[i].outerHTML, old = box.children[i];
+      if (old && old.builtFrom === html) continue;
+      nodes[i].builtFrom = html;
+      if (old) box.replaceChild(nodes[i], old);
+      else box.appendChild(nodes[i]);
+    }
+  }
 
   function pad(n) { return n < 10 ? "0" + n : "" + n; }
 
@@ -69,10 +91,34 @@
     return Math.floor(seconds / 3600) + " h";
   }
 
+  // A time of day as [digits, "AM", "PM" or ""], in the format picked in the settings.
+  function clockParts(hours, minutes) {
+    if (cfg.clock !== "12h") return [pad(hours) + ":" + pad(minutes), ""];
+    return [(hours % 12 || 12) + ":" + pad(minutes), hours < 12 ? "AM" : "PM"];
+  }
+
+  function timeText(hours, minutes) {
+    var parts = clockParts(hours, minutes);
+    return parts[0] + (parts[1] ? " " + parts[1] : "");
+  }
+
   function clockTime(epoch) {
     var d = new Date(epoch * 1000);
-    return pad(d.getHours()) + ":" + pad(d.getMinutes());
+    return timeText(d.getHours(), d.getMinutes());
   }
+
+  // The big clocks: <digits><small>PM</small>.
+  function setClock(node, date) {
+    var parts = clockParts(date.getHours(), date.getMinutes());
+    setText(node.firstChild, parts[0]);
+    setText(node.lastChild, parts[1]);
+  }
+
+  // Temperatures arrive in Celsius, and are compared with their limits in it: only the
+  // text follows the unit picked in the settings.
+  function tempNumber(celsius) { return Math.round(cfg.temp_unit === "f" ? celsius * 9 / 5 + 32 : celsius); }
+  function tempUnit() { return cfg.temp_unit === "f" ? "°F" : "°C"; }
+  function degrees(celsius) { return known(celsius) ? tempNumber(celsius) + tempUnit() : ""; }
 
   function weekdayTime(epoch) {
     var d = new Date(epoch * 1000);
@@ -96,32 +142,65 @@
     return svg;
   }
 
-  // A "name ........ value" row, with an optional small bar (0-100) below.
+  // A "name ........ value" row, with an optional small bar (0-100) below. The parts that
+  // change are kept in the element, for updateRow.
   function row(name, value, barPct, barColor, iconName) {
     var li = el("li");
     var line = el("div", "row-line");
     var label = el("span", "row-name");
     if (iconName) label.appendChild(icon(iconName));
-    label.appendChild(document.createTextNode(name));
+    var nameText = document.createTextNode(name);
+    label.appendChild(nameText);
     line.appendChild(label);
-    line.appendChild(el("span", "row-value", value));
+    var valueBox = el("span", "row-value", value);
+    line.appendChild(valueBox);
     li.appendChild(line);
-    if (barPct !== undefined && barPct !== null) {
+    var fill = null;
+    if (known(barPct)) {
       var bar = el("div", "bar");
-      var fill = el("div", "bar-fill");
-      fill.style.width = Math.min(barPct, 100) + "%";
-      fill.style.background = barColor || "var(--accent)";
-      fill.style.transition = "none";
+      fill = el("div", "bar-fill");
+      setStyle(fill, "transition", "none");
+      setRowBar(fill, barPct, barColor);
       bar.appendChild(fill);
       li.appendChild(bar);
     }
+    li.parts = { name: nameText, value: valueBox, fill: fill, icon: iconName || "" };
     return li;
   }
 
-  function fillList(list, items, emptyText) {
-    list.innerHTML = "";
-    if (!items.length) list.appendChild(el("li", "empty", emptyText));
-    for (var i = 0; i < items.length; i++) list.appendChild(items[i]);
+  function setRowBar(fill, pct, color) {
+    setStyle(fill, "width", Math.min(pct, 100) + "%");
+    setStyle(fill, "background", color || "var(--accent)");
+  }
+
+  // The same row with new values; false if it has another shape (icon, bar) and needs building.
+  function updateRow(li, item) {
+    var p = li.parts;
+    if (!p || p.icon !== (item[4] || "") || !!p.fill !== known(item[2])) return false;
+    setText(p.name, item[0]);
+    setText(p.value, item[1]);
+    if (p.fill) setRowBar(p.fill, item[2], item[3]);
+    return true;
+  }
+
+  // Fills a list with rows, each [name, value, barPct, barColor, iconName], reusing the
+  // ones already there.
+  function fillRows(list, items, emptyText) {
+    if (!items.length) {
+      if (list.children.length !== 1 || list.firstChild.parts || list.textContent !== emptyText) {
+        list.innerHTML = "";
+        if (emptyText) list.appendChild(el("li", "empty", emptyText));
+      }
+      return;
+    }
+    while (list.children.length > items.length) list.removeChild(list.lastChild);
+    for (var i = 0; i < items.length; i++) {
+      var li = list.children[i];
+      if (li && updateRow(li, items[i])) continue;
+      var fresh = row.apply(null, items[i]);
+      if (li) list.replaceChild(fresh, li);
+      else list.appendChild(fresh);
+    }
   }
 
   var params = new URLSearchParams(location.search);

@@ -45,9 +45,17 @@ LOG_FILE = Path.home() / ".sparescreen" / "sparescreen.log"
 
 
 def log_to_file() -> None:
-    """Without a console (--background, or the windowed executable), output goes to a log."""
+    """Without a console (--background, or the windowed executable), output goes to a log.
+    The previous one stays as sparescreen.log.1: after a crash, that's where the reason is."""
     LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    log = open(LOG_FILE, "w", encoding="utf-8", errors="replace", buffering=1)
+    mode = "w"
+    try:
+        os.replace(LOG_FILE, LOG_FILE.with_name(LOG_FILE.name + ".1"))
+    except FileNotFoundError:
+        pass  # the first start
+    except OSError:
+        mode = "a"  # in use (Windows): SpareScreen is already running, don't wipe its log
+    log = open(LOG_FILE, mode, encoding="utf-8", errors="replace", buffering=1)
     sys.stdout = sys.stderr = log
 
 
@@ -132,15 +140,7 @@ def handle_autostart(action: str) -> None:
             print("  " + current)
 
 
-def main() -> Optional[int]:
-    # The packaged executable has a single entry point, so the status line is a subcommand.
-    if len(sys.argv) > 1 and sys.argv[1] == "statusline":
-        from . import statusline
-
-        sys.argv = [sys.argv[0]] + sys.argv[2:]
-        return statusline.main()
-
-    frozen = getattr(sys, "frozen", False)
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sparescreen", description="SpareScreen: an old phone as a PC dashboard.")
     parser.add_argument("--version", action="version", version=f"SpareScreen {__version__}")
     parser.add_argument("--host", default="0.0.0.0", help="listen address (default: all interfaces)")
@@ -167,7 +167,34 @@ def main() -> Optional[int]:
     start.add_argument("--background", action="store_true",
                        help=f"run without a window, with a tray icon where possible; output goes to {LOG_FILE}")
     start.add_argument("--no-tray", action="store_true", help="no tray icon in --background mode")
-    args = parser.parse_args()
+    return parser
+
+
+def say_where(args: argparse.Namespace, local_url: str, window_url: str, phone_url: Optional[str],
+              pairing: Optional[Pairing], usb: bool) -> None:
+    """The addresses and the pairing code, for the terminal (or the log)."""
+    print(f"SpareScreen running on port {args.port}." + (" Demo mode: showing made-up data." if args.demo else ""))
+    if phone_url:
+        print(f"  Wi-Fi: on your phone, open {phone_url}")
+        if pairing:
+            print(f"         pairing code for new devices: {pairing.code}")
+    if usb:
+        print("  USB:   plug the phone in (with USB debugging on) and the page opens by itself.")
+    elif not args.no_usb:
+        print("  USB:   adb not found. Install Android Platform Tools to use the cable (see the README).")
+    print(f"  On this PC: {local_url} (dashboard) and {window_url} (checks, devices, pairing)")
+
+
+def main() -> Optional[int]:
+    # The packaged executable has a single entry point, so the status line is a subcommand.
+    if len(sys.argv) > 1 and sys.argv[1] == "statusline":
+        from . import statusline
+
+        sys.argv = [sys.argv[0]] + sys.argv[2:]
+        return statusline.main()
+
+    frozen = getattr(sys, "frozen", False)
+    args = build_parser().parse_args()
 
     # The .exe is a console app, so typed in a terminal it prints the address and code
     # there. Double-clicked (or started at login) it would leave a black window open:
@@ -236,31 +263,22 @@ def main() -> Optional[int]:
             open_window(window_url)  # double-clicked again: show the one that is running
         return 1
     updater.quit = server.shutdown  # an update stops SpareScreen, then relaunch() below starts the new one
-    updater.clean_up()
+    updater.clean_up(server.server_address)
     updater.start()
 
     def before_sleep() -> None:
         """The PC is about to sleep: one last reading tells the phone, and a USB phone's screen rests."""
         if panel.hub:
-            panel.hub.publish(dict(panel.hub.snapshot, power=power.read()))
+            panel.hub.amend({"power": power.read()})
         if bridge:
             bridge.rest_screens()
         time.sleep(0.5)  # a moment for that reading to reach the phone
 
     power.on_sleep = before_sleep
     power.start()
-    print(f"SpareScreen running on port {args.port}." + (" Demo mode: showing made-up data." if args.demo else ""))
-    if phone_url:
-        print(f"  Wi-Fi: on your phone, open {phone_url}")
-        if pairing:
-            print(f"         pairing code for new devices: {pairing.code}")
-
+    say_where(args, local_url, window_url, phone_url, pairing, usb=bridge is not None)
     if bridge:
-        print("  USB:   plug the phone in (with USB debugging on) and the page opens by itself.")
         bridge.start()
-    elif not args.no_usb:
-        print("  USB:   adb not found. Install Android Platform Tools to use the cable (see the README).")
-    print(f"  On this PC: {local_url} (dashboard) and {window_url} (checks, devices, pairing)")
     if frozen and (greet or not args.background):
         open_window(window_url)  # the packaged app has no terminal to read: show the PC window
     if args.background and not args.no_tray and tray.available():

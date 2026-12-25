@@ -1,17 +1,12 @@
   // ---- Hardware ------------------------------------------------------------
 
-  function setName(card, name) { q(card, ".hw-name").textContent = name || ""; }
+  function setName(card, name) { setText(q(card, ".hw-name"), name); }
 
   function setRing(card, pct) {
     var fill = q(card, ".ring-fill");
-    if (pct === null || pct === undefined) {
-      q(card, ".pct").textContent = "--";
-      fill.style.strokeDashoffset = RING_LENGTH;
-      return;
-    }
-    q(card, ".pct").textContent = Math.round(pct);
-    fill.style.strokeDashoffset = RING_LENGTH * (1 - Math.min(pct, 100) / 100);
-    fill.style.stroke = levelColor(pct);
+    setText(q(card, ".pct"), known(pct) ? Math.round(pct) : "--");
+    setStyle(fill, "strokeDashoffset", known(pct) ? RING_LENGTH * (1 - Math.min(pct, 100) / 100) : RING_LENGTH);
+    if (known(pct)) setStyle(fill, "stroke", levelColor(pct));
   }
 
   // Yellow and red relative to where the part starts to throttle, when the PC knows it
@@ -20,28 +15,22 @@
     return known(limit) ? [limit - 15, limit - 5] : [warn, hot];
   }
 
+  // Colors from the Celsius readings; only the number shown follows the unit.
   function setTemp(card, temp, warn, hot) {
     var box = q(card, ".temp");
-    if (temp === null || temp === undefined) {
-      box.className = "temp na";
-      q(box, ".temp-value").textContent = "--";
-      box.style.color = "";
-      return;
-    }
-    box.className = "temp";
-    q(box, ".temp-value").textContent = Math.round(temp);
-    box.style.color = temp >= hot ? "var(--hot)" : temp >= warn ? "var(--warn)" : "";
+    setClass(box, known(temp) ? "temp" : "temp na");
+    setText(q(box, ".temp-value"), known(temp) ? tempNumber(temp) : "--");
+    setText(q(box, ".temp-unit"), tempUnit());
+    setStyle(box, "color", !known(temp) ? "" : temp >= hot ? "var(--hot)" : temp >= warn ? "var(--warn)" : "");
   }
 
   function setExtra(card, watts, fallback) {
     var box = q(card, ".extra");
+    var text = known(watts) ? Math.round(watts) + " W" : fallback || "";
+    if (box.textContent === text) return;
     box.innerHTML = "";
-    if (watts !== null && watts !== undefined) {
-      box.appendChild(icon("bolt"));
-      box.appendChild(document.createTextNode(Math.round(watts) + " W"));
-    } else if (fallback) {
-      box.textContent = fallback;
-    }
+    if (known(watts)) box.appendChild(icon("bolt"));
+    box.appendChild(document.createTextNode(text));
   }
 
   // Cores in a 2-row grid (12 threads -> 6 per row).
@@ -61,9 +50,9 @@
     }
     for (var j = 0; j < cores.length; j++) {
       var t = box.children[j].firstChild;
-      t.firstChild.style.height = cores[j] + "%";
-      t.firstChild.style.background = cores[j] >= 85 ? "var(--hot)" : cores[j] >= 60 ? "var(--warn)" : "var(--accent)";
-      t.lastChild.textContent = Math.round(cores[j]);
+      setStyle(t.firstChild, "height", cores[j] + "%");
+      setStyle(t.firstChild, "background", cores[j] >= 85 ? "var(--hot)" : cores[j] >= 60 ? "var(--warn)" : "var(--accent)");
+      setText(t.lastChild, Math.round(cores[j]));
     }
   }
 
@@ -72,11 +61,9 @@
   function setRows(id, pairs) {
     var items = [];
     for (var i = 0; i < pairs.length; i++) {
-      if (pairs[i][1] !== null && pairs[i][1] !== undefined && pairs[i][1] !== "") {
-        items.push(row(pairs[i][0], pairs[i][1], null, null, pairs[i][2]));
-      }
+      if (known(pairs[i][1]) && pairs[i][1] !== "") items.push([pairs[i][0], pairs[i][1], null, null, pairs[i][2]]);
     }
-    fillList($(id), items, "");
+    fillRows($(id), items, "");
   }
 
   // Text for a fan, by the original name the system reported ("Fan 2", "GPU"...).
@@ -89,6 +76,28 @@
       return Math.round(f.rpm) + " rpm";
     }
     return null;
+  }
+
+  // Every card but the main one, which comes first in the list (and alone in sys.gpu).
+  // Older agents only send that one.
+  function otherGpus(sys) { return (sys.gpus || []).slice(1); }
+
+  // One line per other card, "name ... 12% · 48°C"; past two, the second line sums them up.
+  function gpuRows(cards) {
+    function line(name, percent, temp) {
+      var parts = [];
+      if (known(percent)) parts.push(Math.round(percent) + "%");
+      if (known(temp)) parts.push(degrees(temp));
+      return [name, parts.join(" · ") || "--", "gpu"];
+    }
+    var first = line(cards[0].name || "GPU 2", cards[0].percent, cards[0].temp);
+    if (cards.length < 2) return [first];
+    if (cards.length === 2) return [first, line(cards[1].name || "GPU 3", cards[1].percent, cards[1].temp)];
+    var top = { percent: null, temp: null };
+    cards.slice(1).forEach(function (card) {
+      for (var key in top) if (known(card[key])) top[key] = Math.max(top[key] || 0, card[key]);
+    });
+    return [first, line("+" + (cards.length - 1) + " (highest)", top.percent, top.temp)];
   }
 
   function renderHardware(sys) {
@@ -118,28 +127,29 @@
       if (g.mem_total) {
         var memPct = 100 * g.mem_used / g.mem_total;
         var fill = q(gpu, ".bar-fill");
-        fill.style.width = memPct + "%";
-        fill.style.background = levelColor(memPct);
-        q(gpu, ".mem").textContent = "VRAM " + gb(g.mem_used) + " / " + gb(g.mem_total) + " GB";
+        setStyle(fill, "width", memPct + "%");
+        setStyle(fill, "background", levelColor(memPct));
+        setText(q(gpu, ".mem"), "VRAM " + gb(g.mem_used) + " / " + gb(g.mem_total) + " GB");
       }
-      setRows("gpu-rows", [
+      var others = otherGpus(sys);
+      // There is room for three rows: the other cards take the place of the clocks.
+      setRows("gpu-rows", (others.length ? gpuRows(others) : [
         ["Clock", g.clock ? Math.round(g.clock) + " MHz" : null],
-        ["Memory", g.mem_clock ? Math.round(g.mem_clock) + " MHz" : null],
-        [fanName("GPU"), fanText(sys, "GPU"), "fan"]
-      ]);
+        ["Memory", g.mem_clock ? Math.round(g.mem_clock) + " MHz" : null]
+      ]).concat([[fanName("GPU"), fanText(sys, "GPU"), "fan"]]));
     } else {
       setRing(gpu, null);
       setTemp(gpu, null);
       setExtra(gpu, null, "GPU not found");
+      setRows("gpu-rows", []);
     }
 
     var ram = $("ram");
     setName(ram, sys.ram.name);
     setRing(ram, sys.ram.percent);
     var mem = q(ram, ".mem");
-    mem.innerHTML = "";
-    mem.appendChild(document.createTextNode(gb(sys.ram.used)));
-    mem.appendChild(el("small", "", "/ " + gb(sys.ram.total) + " GB"));
+    setText(mem.firstChild, gb(sys.ram.used));
+    setText(mem.lastChild, "/ " + gb(sys.ram.total) + " GB");
     setRows("ram-rows", [
       ["Available", sys.ram.available !== undefined ? size(sys.ram.available) : null],
       ["Swap", sys.ram.swap_total ? Math.round(sys.ram.swap_percent) + "% of " + size(sys.ram.swap_total) : null],

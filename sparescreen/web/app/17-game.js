@@ -2,37 +2,37 @@
 
   function setStat(id, v1, v2, detail, unit, barPct) {
     var card = $(id);
-    q(card, ".v1").textContent = v1;
+    setText(q(card, ".v1"), v1);
     var second = q(card, ".v2");
-    if (second) second.textContent = v2 || "";
+    if (second) setText(second, v2);
     var det = q(card, ".stat-detail");
-    if (det) det.textContent = detail || "";
+    if (det) setText(det, detail);
     var u = q(card, ".unit");
-    if (u) u.textContent = unit || "";
+    if (u) setText(u, unit);
     var fill = q(card, ".bar-fill");
     if (fill && known(barPct)) {
-      fill.style.width = Math.min(barPct, 100) + "%";
-      fill.style.background = levelColor(barPct);
+      setStyle(fill, "width", Math.min(barPct, 100) + "%");
+      setStyle(fill, "background", levelColor(barPct));
     }
   }
 
-  function degrees(t) { return known(t) ? Math.round(t) + "°C" : ""; }
+  // A small icon blown up looks blurry; crisp pixels suit it better (e.g. Minecraft's 32 px block).
+  $("game-art").onload = function () { this.className = this.naturalWidth < 96 ? "pixel" : ""; };
 
   function renderGame(sys, act, now) {
     var game = act && act.game;
     if (!game || !sys || sys.error) return;
-    $("g-name").textContent = game.name;
+    setText($("g-name"), game.name);
     var meta = ["playing for " + duration(now - game.since)];
     if (known(game.cpu)) meta.push("CPU " + Math.round(game.cpu) + "%");
-    $("g-meta").textContent = meta.join(" · ");
+    setText($("g-meta"), meta.join(" · "));
     // No store art: the game's own icon fills the space, big, over a blurred copy of itself.
     var asIcon = !game.art && game.icon;
     var holder = $("game-art").parentNode;
-    holder.className = "game-art" + (asIcon ? " as-icon" : "");
-    setImage($("game-art"), holder, "has-art", game.art || game.icon);
-    // A small icon blown up looks blurry; crisp pixels suit it better (e.g. Minecraft's 32 px block).
-    $("game-art").onload = function () { this.className = this.naturalWidth < 96 ? "pixel" : ""; };
-    $("game-art-bg").style.backgroundImage = asIcon ? "url(" + game.icon + ")" : "none";
+    var art = game.art || game.icon;
+    setClass(holder, "game-art" + (asIcon ? " as-icon" : "") + (art ? " has-art" : ""));
+    if (art && $("game-art").getAttribute("src") !== art) $("game-art").setAttribute("src", art);
+    setStyle($("game-art-bg"), "backgroundImage", asIcon ? "url(" + game.icon + ")" : "none");
     setImage($("game-icon"), $("game-icon"), "shown", asIcon ? null : game.icon);
 
     var g = sys.gpu;
@@ -59,8 +59,8 @@
   // Game FPS from PresentMon (Windows, once set up in the PC window); hidden otherwise.
   function renderFps(fps) {
     var on = !!(fps && fps.playing && fps.fps);
-    $("g-fps").className = "game-fps" + (on ? " shown" : "");
+    setClass($("g-fps"), "game-fps" + (on ? " shown" : ""));
     if (!on) return;
-    $("g-fps-v").textContent = fps.fps;
-    $("g-fps-sub").textContent = "1% low " + fps.low1 + " · " + fps.frametime + " ms";
+    setText($("g-fps-v"), fps.fps);
+    setText($("g-fps-sub"), "1% low " + fps.low1 + " · " + fps.frametime + " ms");
   }
